@@ -11,6 +11,13 @@ Usage (admin credentials; see README):
 
 from __future__ import annotations
 
+import datetime as dt
+import logging
+import os
+import sys
+import time
+from typing import Any, Callable
+
 BUCKET = "https://datasets-documentation.s3.eu-west-3.amazonaws.com/nyc-taxi/parquet"
 # The name is fixed: visual_tools/dashboard.py, the Dockerfile's CLICKHOUSE_DATABASE default, and
 # the tests all use nyc_taxi too.
@@ -208,3 +215,99 @@ def clear_month_sql(month: str) -> tuple[str, str]:
         f"ALTER TABLE {DATABASE}.trips DROP PARTITION {partition}",
         f"ALTER TABLE {ROLLUP_TABLE} DROP PARTITION {partition}",
     )
+
+
+def loaded_files(client: Any) -> set[str]:
+    return {row[0] for row in client.query(f"SELECT file FROM {DATABASE}._loaded_files").result_rows}
+
+
+def _count(client: Any, sql: str) -> int:
+    return int(client.query(sql).result_rows[0][0] or 0)
+
+
+def trips_in_month(month: str) -> str:
+    return f"SELECT count() FROM {DATABASE}.trips WHERE toYYYYMM(pickup_datetime) = {month.replace('-', '')}"
+
+
+def backfill_rollup(client: Any, log: Callable[[str], None] = print) -> None:
+    """Fill the rollup from trips loaded before the materialized view existed."""
+    trips = _count(client, f"SELECT count() FROM {DATABASE}.trips")
+    rolled = _count(client, f"SELECT sum(trips) FROM {ROLLUP_TABLE}")
+    if trips and not rolled:
+        log(f"Backfilling {ROLLUP_TABLE} from {trips:,} existing trips...")
+        client.command(BACKFILL_ROLLUP)
+        log(f"Backfilled {ROLLUP_TABLE} from {trips:,} existing trips")
+    elif trips != rolled:
+        log(
+            f"Warning: {ROLLUP_TABLE} counts {rolled:,} trips but {DATABASE}.trips has {trips:,}. "
+            f"To rebuild it, run TRUNCATE TABLE {ROLLUP_TABLE} and then run the loader again."
+        )
+
+
+def load(client: Any, month_list: list[str], log: Callable[[str], None] = print) -> int:
+    for statement in SCHEMA:
+        client.command(statement)
+    backfill_rollup(client, log)
+    done = loaded_files(client)
+    total = 0
+    for month in month_list:
+        name = file_name(month)
+        if name in done:
+            log(f"{month} skipped (already loaded)")
+            continue
+        start = time.monotonic()
+        # Clear anything an interrupted run left for this month, so it is not counted twice.
+        leftover = _count(client, trips_in_month(month))
+        for statement in clear_month_sql(month):
+            client.command(statement)
+        if leftover:
+            log(f"{month} cleared {leftover:,} rows left by an interrupted run")
+        rows = _count(client, count_sql(month))
+        before = _count(client, f"SELECT count() FROM {DATABASE}.trips")
+        rolled_before = _count(client, f"SELECT sum(trips) FROM {ROLLUP_TABLE}")
+        log(f"{month} loading {rows:,} rows...")
+        client.command(insert_sql(month))
+        added = _count(client, f"SELECT count() FROM {DATABASE}.trips") - before
+        if added != rows:
+            raise RuntimeError(
+                f"{month}: expected {rows:,} new rows in {DATABASE}.trips but found {added:,}. "
+                "The month is not recorded, so the next run clears and loads it again."
+            )
+        rolled_added = _count(client, f"SELECT sum(trips) FROM {ROLLUP_TABLE}") - rolled_before
+        if rolled_added != rows:
+            raise RuntimeError(
+                f"{month}: expected {rows:,} new trips in {ROLLUP_TABLE} but found {rolled_added:,}. "
+                "The month is not recorded, so the next run clears and loads it again."
+            )
+        # loaded_at is sent explicitly: replicated tables drop an inserted block identical to a recent
+        # one, which a repeated (file, rows) record would otherwise be.
+        loaded_at = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        client.insert(
+            "_loaded_files", [[name, rows, loaded_at]], column_names=["file", "rows", "loaded_at"], database=DATABASE
+        )
+        total += rows
+        log(f"{month} loaded {rows:,} rows in {time.monotonic() - start:.0f} s")
+    return total
+
+
+def main() -> int:
+    from .connection import admin_client
+
+    # Importing mcp-clickhouse registers its server tools and logs about it; that is noise here.
+    logging.getLogger("mcp-clickhouse").setLevel(logging.WARNING)
+    try:
+        month_list = months(os.environ.get("NYC_TAXI_MONTHS", str(DEFAULT_MONTHS)))
+        client = admin_client()
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    try:
+        total = load(client, month_list)
+    finally:
+        client.close()
+    print(f"Done: {total:,} new rows in {DATABASE}.trips")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
