@@ -5,7 +5,7 @@ setting readonly = 2, whether or not it existed before. Roles granted to it are 
 Re-running sets the password again.
 
 Usage (admin credentials; see README):
-    MCP_READONLY_PASSWORD=... uv run python -m loader.readonly_user
+    MCP_READONLY_PASSWORD=... uv run --frozen python -m loader.readonly_user
 """
 
 from __future__ import annotations

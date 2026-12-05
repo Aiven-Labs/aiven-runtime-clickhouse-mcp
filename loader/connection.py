@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-# One month's INSERT ... SELECT FROM s3() takes about 13 s on startup-8; allow far more than
+# One month's INSERT ... SELECT FROM s3() takes about 12 s on startup-8; allow far more than
 # mcp-clickhouse's 300 s default before the client gives up on a large load.
 LOAD_TIMEOUT_SECONDS = 3600
 

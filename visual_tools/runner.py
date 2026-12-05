@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -43,11 +44,14 @@ class QueryOutcome:
 
 
 def default_client() -> Any:
-    """A clickhouse-connect client with exactly the MCP server's connection settings."""
+    """A clickhouse-connect client with the MCP server's connection settings, and the same cap on the network timeout that mcp-clickhouse applies to its own queries."""
     import clickhouse_connect
-    from mcp_clickhouse.mcp_env import get_config
+    from mcp_clickhouse.mcp_env import get_config, get_mcp_config
 
-    return clickhouse_connect.get_client(**get_config().get_client_config())
+    config = get_config().get_client_config()
+    if "CLICKHOUSE_SEND_RECEIVE_TIMEOUT" not in os.environ:
+        config["send_receive_timeout"] = min(config.get("send_receive_timeout", 300), get_mcp_config().query_timeout + 5)
+    return clickhouse_connect.get_client(**config)
 
 
 def limited(sql: str, max_rows: int) -> str:

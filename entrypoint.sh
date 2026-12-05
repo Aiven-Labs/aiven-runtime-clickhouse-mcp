@@ -15,7 +15,7 @@ if [ -n "$missing" ]; then
     exit 2
 fi
 
-case "${CLICKHOUSE_SECURE:-}" in
+case "$(printf %s "${CLICKHOUSE_SECURE:-}" | tr '[:upper:]' '[:lower:]')" in
     true | false) ;;
     *)
         echo "CLICKHOUSE_SECURE must be true or false; got '${CLICKHOUSE_SECURE:-}'." >&2

@@ -60,7 +60,7 @@ Afterwards `mcp_readonly` has exactly one direct grant, `SELECT` on `nyc_taxi`, 
 
 ### 4. Create the Runtime application
 
-Create a Runtime application from this repository using the **Dockerfile**, with HTTP port **8000** and one replica. Fill the fields on the deploy screen:
+Create a Runtime application from this repository using the **Dockerfile**, with HTTP port **8000** and one replica. One replica, because the server keeps MCP sessions and registered OAuth clients in memory and on local disk. Fill the fields on the deploy screen:
 
 | Variable | Value |
 | --- | --- |
@@ -75,6 +75,8 @@ Create a Runtime application from this repository using the **Dockerfile**, with
 | `MCP_MIDDLEWARE_MODULE` | `visual_tools` (prefilled) to enable the visual tools, or empty for upstream tools only. |
 
 `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, and `CLICKHOUSE_MCP_ALLOWED_HOSTS` are required, and so is one way to authenticate: the token or Google sign-in. If one is empty or invalid, the container stops at once and its log names it.
+
+The application's public hostname is only known after it is created. Put any placeholder such as `pending` in `CLICKHOUSE_MCP_ALLOWED_HOSTS` for the first deploy, then set it to the hostname and redeploy; until then the server answers every MCP request with an error.
 
 Do not add a service credential integration for ClickHouse: it provides the admin account and settings the MCP server cannot use as-is.
 
@@ -130,7 +132,7 @@ mcp-clickhouse can run the MCP OAuth flow with Google, so each person signs in w
 
 The server keeps registered OAuth clients inside the container, so after a redeploy or restart people sign in again.
 
-**Limit sign-in to your Google Workspace.** The server accepts any Google account by default. To allow only your organisation, create the OAuth client in a Google Cloud project that belongs to your Workspace organisation and set the consent screen's user type to **Internal**. Google then refuses accounts outside the organisation. The `hd` parameter alone only pre-selects an account in the picker; it does not enforce anything.
+**Limit sign-in to your Google Workspace.** The server accepts any Google account by default. To allow only your organization, create the OAuth client in a Google Cloud project that belongs to your Workspace organization and set the consent screen's user type to **Internal**. Google then refuses accounts outside the organization. The `hd` parameter alone only pre-selects an account in the picker; it does not enforce anything.
 
 ## Visual tools
 
@@ -154,8 +156,8 @@ Compare the "Rows read" and "Query time" tiles. Rows in the rollup may not be me
 
 ## Security
 
-- **Use the read-only user.** Its only grant is `SELECT` on `nyc_taxi`; ClickHouse also lets every user read some system tables (next point). The tools also send each query with `readonly` (never below 1) and a server-side time limit equal to `CLICKHOUSE_MCP_QUERY_TIMEOUT` (default 30 s), but the grants are the real enforcement.
-- **Use `readonly = 2` for your own users too.** A user whose profile has `readonly = 1` may not change any setting, so the time limit is skipped for it and only its profile limits apply. If a settings profile constrains `max_execution_time` (for example `max = 10`), set `CLICKHOUSE_MCP_QUERY_TIMEOUT` within that range, or ClickHouse rejects every query.
+- **Use the read-only user.** Its only direct grant is `SELECT` on `nyc_taxi` (roles granted to it earlier are kept); ClickHouse also lets every user read some system tables (next point). Every query runs read-only and stops after `CLICKHOUSE_MCP_QUERY_TIMEOUT` (default 30 s): upstream tools cancel it from the server side, and the visual tools also send `readonly` (never below 1) and a matching `max_execution_time`. A query can raise its own limits with a `SETTINGS` clause, so the grants are the hard limit.
+- **Use `readonly = 2` for your own users too.** A user whose profile has `readonly = 1` may not change any setting, so the visual tools' `max_execution_time` is skipped for it and only its profile limits apply. If a settings profile constrains `max_execution_time` (for example `max = 10`), set `CLICKHOUSE_MCP_QUERY_TIMEOUT` within that range, or ClickHouse rejects every query.
 - **The read-only user can read some ClickHouse system tables**, including `system.query_log`, which holds the text of recent queries from every user. ClickHouse masks passwords in `CREATE USER` and `ALTER USER` statements there. Do not point this template at a service where query text is sensitive.
 - **Bearer mode cannot tell users apart.** Give the token only to people who may read the whole database.
 - **Google sign-in admits any Google account** unless you use an Internal consent screen.
@@ -190,7 +192,7 @@ uv run --frozen pytest -m smoke   # against the local demo
 MCP_URL=https://<application-url> CLICKHOUSE_MCP_AUTH_TOKEN=<deployed token> uv run --frozen pytest -m smoke
 ```
 
-The smoke tests need the server's bearer token. Locally it comes from `.env`, which mcp-clickhouse loads on import; against a deployment, export that deployment's token explicitly. Against a server using Google sign-in, only the two tests that need no token apply.
+The smoke tests need the server's bearer token. Locally it comes from `.env`, which mcp-clickhouse loads on import; against a deployment, export that deployment's token explicitly. Against a server using Google sign-in, only the two tests that need no token apply: run them with `-k 'health or rejects'`.
 
 ## Upgrade
 

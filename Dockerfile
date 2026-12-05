@@ -2,7 +2,7 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-# app needs a home: FastMCP's OAuth proxy (Google sign-in) keeps its client store under ~.
+# The app user needs a home directory: FastMCP's OAuth proxy (Google sign-in) keeps its client store under $HOME.
 RUN pip install --no-cache-dir uv==0.13.13 \
     && UV_PYTHON_DOWNLOADS=0 uv sync --frozen --no-dev --no-cache \
     && pip uninstall --yes uv \

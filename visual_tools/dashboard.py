@@ -32,6 +32,7 @@ QUERIES = {
         f"FROM {ROLLUP} GROUP BY payment_type ORDER BY trips DESC"
     ),
     "by_month": (
+        # The 2010-12 file also holds 9 trips dated 2011-02 (see README); keep the month chart to 2009-2010.
         f"SELECT toString(toStartOfMonth(day)) AS month, sum(trips) AS trips FROM {ROLLUP} "
         f"WHERE toYear(day) IN (2009, 2010) GROUP BY month ORDER BY month"
     ),
@@ -59,7 +60,7 @@ def run_dashboard(run: Runner) -> dict[str, QueryOutcome]:
     total = run(QUERIES["total"])
     if _trips(total) == 0:
         raise ValueError(
-            f"{ROLLUP} is empty. Load data with `uv run python -m loader.nyc_taxi`, then call taxi_dashboard again."
+            f"{ROLLUP} is empty. Load data with `uv run --frozen python -m loader.nyc_taxi`, then call taxi_dashboard again."
         )
     results = {"total": total}
     results.update({name: run(sql) for name, sql in QUERIES.items() if name != "total"})
@@ -99,7 +100,7 @@ def dashboard_view(results: dict[str, QueryOutcome]) -> PrefabApp:
                 Muted("Trips by hour of day")
                 BarChart(data=results["by_hour"].rows, series=trips, x_axis="hour")
             with Column(gap=2):
-                Muted("Tips as % of fares, by payment type")
+                Muted("Tips as % of fares, by payment type (card tips only; cash tips are not recorded)")
                 BarChart(
                     data=results["tip_by_payment"].rows,
                     series=[ChartSeries(dataKey="tip_pct", label="Tip %")],
@@ -125,7 +126,7 @@ def dashboard_text(results: dict[str, QueryOutcome]) -> str:
         for r in results["tip_by_payment"].rows
     )
     if tips:
-        lines.append(f"Tips as % of fares, by payment type: {tips}.")
+        lines.append(f"Tips as % of fares, by payment type: {tips} (cash tips are not recorded).")
     for label, rows, key in (
         ("hour", results["by_hour"].rows, "hour"),
         ("weekday", with_weekday_names(results["by_weekday"].rows), "weekday"),

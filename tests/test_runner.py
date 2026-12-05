@@ -158,3 +158,30 @@ def test_readonly_is_never_below_1_even_with_write_access_configured(monkeypatch
     client = FakeClient()
     run_select("SELECT 1", max_rows=10, client_factory=lambda: client)
     assert client.settings == [{"readonly": "1", "max_execution_time": "30"}]
+
+
+def _captured_client_kwargs(monkeypatch):
+    import clickhouse_connect
+
+    from visual_tools.runner import default_client
+
+    captured: dict = {}
+    monkeypatch.setattr(clickhouse_connect, "get_client", lambda **kwargs: captured.update(kwargs))
+    default_client()
+    return captured
+
+
+def test_default_client_caps_the_network_timeout_like_upstream(monkeypatch):
+    monkeypatch.delenv("CLICKHOUSE_SEND_RECEIVE_TIMEOUT", raising=False)
+    assert _captured_client_kwargs(monkeypatch)["send_receive_timeout"] == 35
+
+
+def test_default_client_cap_follows_the_query_timeout(monkeypatch):
+    monkeypatch.delenv("CLICKHOUSE_SEND_RECEIVE_TIMEOUT", raising=False)
+    monkeypatch.setenv("CLICKHOUSE_MCP_QUERY_TIMEOUT", "7")
+    assert _captured_client_kwargs(monkeypatch)["send_receive_timeout"] == 12
+
+
+def test_default_client_keeps_an_explicit_network_timeout(monkeypatch):
+    monkeypatch.setenv("CLICKHOUSE_SEND_RECEIVE_TIMEOUT", "120")
+    assert _captured_client_kwargs(monkeypatch)["send_receive_timeout"] == 120

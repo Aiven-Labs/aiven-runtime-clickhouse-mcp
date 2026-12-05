@@ -103,11 +103,17 @@ def test_every_chart_axis_and_series_is_a_key_of_its_data():
     assert [row["weekday"] for row in weekday["data"]] == ["Mon", "Fri"]
 
 
+def test_tip_chart_label_carries_the_cash_caveat():
+    view = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
+    assert "Tips as % of fares, by payment type (card tips only; cash tips are not recorded)" in str(view)
+
+
 def test_dashboard_text():
     text = d.dashboard_text(d.run_dashboard(fake_run))
     assert text.startswith("NYC taxi trips, 2009-01 to 2010-12: 339,897,217 trips.")
     assert "from nyc_taxi.trips_hourly, the rollup a materialized view keeps up to date" in text
     assert "credit 18.7%" in text
+    assert "(cash tips are not recorded)." in text
     assert "Busiest hour: 19 (21,000,000 trips)." in text
     assert "Busiest weekday: Fri (55,000,000 trips)." in text
 

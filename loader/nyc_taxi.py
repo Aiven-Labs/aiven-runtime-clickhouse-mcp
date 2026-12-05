@@ -6,7 +6,7 @@ nyc_taxi._loaded_files, so a re-run skips them. A month that was interrupted is 
 loaded again.
 
 Usage (admin credentials; see README):
-    NYC_TAXI_MONTHS=12 uv run python -m loader.nyc_taxi
+    NYC_TAXI_MONTHS=12 uv run --frozen python -m loader.nyc_taxi
 """
 
 from __future__ import annotations
