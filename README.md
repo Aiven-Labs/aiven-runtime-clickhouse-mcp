@@ -78,7 +78,7 @@ Create a Runtime application from this repository using the **Dockerfile**, with
 
 The application's public hostname is only known after it is created. Put any placeholder such as `pending` in `CLICKHOUSE_MCP_ALLOWED_HOSTS` for the first deploy, then set it to the hostname and redeploy; until then the server answers every MCP request with an error.
 
-Do not add a service credential integration for ClickHouse: it provides the admin account and settings the MCP server cannot use as-is.
+**Do not connect the ClickHouse service to the application.** The application's **Connect service** dialog pre-fills exactly these variable names, but it fills them with the service's admin account and the `default` database, replacing `mcp_readonly` and `nyc_taxi`, and its port may not be the HTTPS port the server needs. Set the variables yourself as in the table above.
 
 `taxi_dashboard` is registered when the server starts, and only if `nyc_taxi.trips_hourly` exists and ClickHouse is reachable. If you load data after deploying, or ClickHouse was unreachable at startup (the log says "taxi_dashboard not registered"), redeploy.
 
