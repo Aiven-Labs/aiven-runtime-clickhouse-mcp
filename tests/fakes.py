@@ -31,16 +31,23 @@ class FakeResult:
 class FakeClient:
     """Records SQL and answers through responder(sql)."""
 
-    def __init__(self, responder: Callable[[str], FakeResult] | None = None):
+    def __init__(
+        self,
+        responder: Callable[[str], FakeResult] | None = None,
+        server_settings: dict | None = None,
+    ):
         self.responder = responder or (lambda sql: FakeResult())
         self.queries: list[str] = []
         self.transport_settings: list[dict | None] = []
+        self.settings: list[dict | None] = []
+        self.server_settings = server_settings or {}
         self.commands: list[str] = []
         self.inserts: list[dict[str, Any]] = []
         self.closed = False
 
-    def query(self, sql: str, transport_settings: dict | None = None) -> FakeResult:
+    def query(self, sql: str, settings: dict | None = None, transport_settings: dict | None = None) -> FakeResult:
         self.queries.append(sql)
+        self.settings.append(settings)
         self.transport_settings.append(transport_settings)
         return self.responder(sql)
 
@@ -60,6 +67,7 @@ def fake_clickhouse(
     columns: tuple[str, ...] = ("hour", "trips"),
     rows: list[tuple] | None = None,
     fail_queries: bool = False,
+    empty_rollup: bool = False,
 ) -> Callable[[], FakeClient]:
     """A client factory that answers the table check, the dashboard queries, and any other SELECT."""
     from visual_tools import MAX_ROWS
@@ -76,6 +84,8 @@ def fake_clickhouse(
         for name, query in QUERIES.items():
             if sql == limited(query, MAX_ROWS):
                 cols, canned = DASHBOARD_ROWS[name]
+                if empty_rollup and name == "total":
+                    return FakeResult(("trips",), [(0,)])
                 return FakeResult(cols, canned)
         return FakeResult(columns, default_rows)
 

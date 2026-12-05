@@ -9,11 +9,13 @@ here may raise during setup.
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 from prefab_ui.app import PrefabApp
+from pydantic import Field
 
 from . import runner
 from .dashboard import dashboard_text, dashboard_view, run_dashboard, table_exists
@@ -35,7 +37,7 @@ def _result(text: str, app: PrefabApp) -> ToolResult:
 
 
 def register_tools(mcp, client_factory: ClientFactory | None = None) -> None:
-    # Resolve at call time so tests can replace runner.default_client.
+    # Read runner.default_client when registering, so tests can patch it first.
     factory = client_factory or runner.default_client
 
     def select(sql: str) -> QueryOutcome:
@@ -43,11 +45,20 @@ def register_tools(mcp, client_factory: ClientFactory | None = None) -> None:
 
     @mcp.tool(app=True, annotations=READ_ONLY)
     def visualize_query(
-        query: str,
-        chart: str = "bar",
-        x: str | None = None,
-        y: list[str] | None = None,
-        title: str | None = None,
+        query: Annotated[str, Field(description="One read-only ClickHouse SELECT (or WITH ... SELECT) statement.")],
+        chart: Annotated[str, Field(description="bar, line, area, pie, or table.")] = "bar",
+        x: Annotated[
+            str | None,
+            Field(description="Column for the x axis, or the slice names for a pie. Required unless chart is 'table'."),
+        ] = None,
+        y: Annotated[
+            list[str] | None,
+            Field(
+                description="One or more numeric columns to plot; exactly one for a pie. "
+                "Required unless chart is 'table'."
+            ),
+        ] = None,
+        title: Annotated[str | None, Field(description="Optional heading shown above the result.")] = None,
     ) -> ToolResult:
         """Run one read-only ClickHouse SELECT and show the result as a chart and a sortable table,
         with the rows and bytes ClickHouse read and the query time.
@@ -66,7 +77,7 @@ def register_tools(mcp, client_factory: ClientFactory | None = None) -> None:
         except ValueError as e:
             raise ToolError(str(e)) from e
         except Exception as e:
-            raise ToolError(f"ClickHouse rejected the query: {e}") from e
+            raise ToolError(f"Query failed: {e}") from e
         try:
             check_columns(spec, outcome)
         except ValueError as e:
@@ -89,6 +100,8 @@ def register_tools(mcp, client_factory: ClientFactory | None = None) -> None:
         by weekday, with combined ClickHouse query statistics."""
         try:
             results = run_dashboard(select)
+        except ValueError as e:
+            raise ToolError(str(e)) from e
         except Exception as e:
             raise ToolError(f"Dashboard query failed: {e}") from e
         return _result(dashboard_text(results), dashboard_view(results))

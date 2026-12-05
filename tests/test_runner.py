@@ -1,6 +1,7 @@
 import logging
 
 import pytest
+from clickhouse_connect.driver.models import SettingDef
 
 from tests.fakes import FakeClient, FakeResult
 from visual_tools.runner import QueryStats, limited, run_select
@@ -32,6 +33,20 @@ def test_run_select_returns_rows_and_stats_and_closes_client():
     assert client.closed
     # Stats are only final once the query has ended.
     assert client.transport_settings == [{"wait_end_of_query": "1"}]
+    assert client.settings == [{"readonly": "1", "max_execution_time": "30"}]
+
+
+def test_run_select_keeps_a_stricter_server_readonly_setting():
+    client = FakeClient(server_settings={"readonly": "2"})
+    run_select("SELECT 1", max_rows=10, client_factory=lambda: client)
+    assert client.settings == [{"readonly": "2", "max_execution_time": "30"}]
+
+
+def test_run_select_uses_the_configured_query_timeout(monkeypatch):
+    monkeypatch.setenv("CLICKHOUSE_MCP_QUERY_TIMEOUT", "7")
+    client = FakeClient()
+    run_select("SELECT 1", max_rows=10, client_factory=lambda: client)
+    assert client.settings == [{"readonly": "1", "max_execution_time": "7"}]
 
 
 def test_run_select_marks_truncation():
@@ -44,7 +59,7 @@ def test_run_select_marks_truncation():
 
 def test_run_select_closes_client_when_query_fails():
     class Failing(FakeClient):
-        def query(self, sql, transport_settings=None):
+        def query(self, sql, settings=None, transport_settings=None):
             raise RuntimeError("boom")
 
     client = Failing()
@@ -99,7 +114,7 @@ def test_close_failure_after_success_is_not_fatal(caplog):
 
 def test_close_failure_does_not_mask_query_error():
     class Both(FakeClient):
-        def query(self, sql, transport_settings=None):
+        def query(self, sql, settings=None, transport_settings=None):
             raise RuntimeError("Code: 47")
 
         def close(self):
@@ -107,3 +122,39 @@ def test_close_failure_does_not_mask_query_error():
 
     with pytest.raises(RuntimeError, match="Code: 47"):
         run_select("SELECT 1", max_rows=1, client_factory=lambda: Both())
+
+
+def setting(name, value, readonly=0):
+    return SettingDef(name, value, readonly)
+
+
+def test_no_timeout_is_sent_when_the_profile_is_readonly_1(caplog):
+    client = FakeClient(
+        server_settings={
+            "readonly": setting("readonly", "1", 1),
+            "max_execution_time": setting("max_execution_time", "0", 1),
+        }
+    )
+    with caplog.at_level(logging.WARNING, logger="visual-tools"):
+        run_select("SELECT 1", max_rows=10, client_factory=lambda: client)
+    assert client.settings == [{"readonly": "1"}]
+    assert "max_execution_time is read-only for this ClickHouse user" in caplog.text
+    assert "30 s query timeout" in caplog.text
+
+
+def test_timeout_is_sent_when_the_profile_allows_changing_it():
+    client = FakeClient(
+        server_settings={
+            "readonly": setting("readonly", "2", 1),
+            "max_execution_time": setting("max_execution_time", "0", 0),
+        }
+    )
+    run_select("SELECT 1", max_rows=10, client_factory=lambda: client)
+    assert client.settings == [{"readonly": "2", "max_execution_time": "30"}]
+
+
+def test_readonly_is_never_below_1_even_with_write_access_configured(monkeypatch):
+    monkeypatch.setenv("CLICKHOUSE_ALLOW_WRITE_ACCESS", "true")
+    client = FakeClient()
+    run_select("SELECT 1", max_rows=10, client_factory=lambda: client)
+    assert client.settings == [{"readonly": "1", "max_execution_time": "30"}]

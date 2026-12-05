@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 from fastmcp import Client, FastMCP
 from mcp_clickhouse.mcp_middleware_hook import setup_middleware as upstream_hook
@@ -30,10 +32,12 @@ async def test_unset_or_empty_variable_adds_nothing(monkeypatch, value):
     assert not VISUAL & await names_after_hook()
 
 
-async def test_hook_without_clickhouse_env_still_starts(monkeypatch):
+async def test_hook_without_clickhouse_env_still_starts(monkeypatch, caplog):
     for name in ("CLICKHOUSE_HOST", "CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MCP_MIDDLEWARE_MODULE", "visual_tools")
-    names = await names_after_hook()  # get_config() raises ValueError; setup must swallow it
+    with caplog.at_level(logging.WARNING, logger="visual-tools"):
+        names = await names_after_hook()  # upstream's config check raises ValueError; setup must swallow it
+    assert "Missing required environment variables" in caplog.text
     assert "visualize_query" in names
     assert "taxi_dashboard" not in names
