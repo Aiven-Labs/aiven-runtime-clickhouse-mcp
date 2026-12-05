@@ -12,13 +12,10 @@ DASHBOARD_ROWS: dict[str, tuple[tuple[str, ...], list[tuple]]] = {
     "total": (("trips",), [(339897217,)]),
     "by_hour": (("hour", "trips"), [(0, 13437340), (19, 21000000)]),
     "tip_by_payment": (
-        ("payment_type", "trips", "avg_tip_pct"),
-        [("cash", 232440594, 0.0), ("credit", 106507907, 20.2)],
+        ("payment_type", "trips", "tip_pct"),
+        [("cash", 232462439, 0.0), ("credit", 106508576, 18.7)],
     ),
-    "by_month": (
-        ("month", "trips", "revenue"),
-        [("2009-01-01", 14092413, 144635499.0), ("2010-12-01", 13819322, 150000000.0)],
-    ),
+    "by_month": (("month", "trips"), [("2009-01-01", 14092413), ("2010-12-01", 13819322)]),
     "by_weekday": (("weekday", "trips"), [(1, 42911295), (5, 55000000)]),
 }
 
