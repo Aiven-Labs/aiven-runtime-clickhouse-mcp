@@ -1,0 +1,201 @@
+# ClickHouse MCP starter for Aiven Runtime
+
+Run the official [ClickHouse MCP server](https://github.com/ClickHouse/mcp-clickhouse) on **Aiven Runtime** with **Aiven for ClickHouse**. AI assistants such as Claude can then explore your schemas and query your data in plain language. An optional extension shows results as interactive charts and tables, with the rows ClickHouse read and how long it took.
+
+**This is a demo template.** It ships with a loader for public NYC taxi data (up to 340 million trips) and a materialized view that pre-aggregates it. Use it on data you are comfortable showing to everyone who has the token or can sign in. See [Security](#security).
+
+## What starts up
+
+```text
+MCP client --HTTPS--> Aiven Runtime :8000 (mcp-clickhouse)
+                          |  bearer token or Google sign-in
+                          |  tools: run_query, list_databases, list_tables, ...
+                          |       + visualize_query, taxi_dashboard (optional)
+                          |
+                          +--TLS, read-only user--> Aiven for ClickHouse
+                                                     nyc_taxi.trips          one row per trip
+                                                     nyc_taxi.trips_hourly   rollup kept up to date
+                                                                             by a materialized view
+```
+
+The server is the upstream `mcp-clickhouse` package, unmodified. The MCP endpoint is `/mcp` (streamable HTTP). `/health` answers without credentials and reports whether the server can reach ClickHouse.
+
+## Deploy on Aiven Runtime
+
+### 1. Create an Aiven for ClickHouse service
+
+Create it in the Aiven Console first; Runtime does not create it for you. A `startup-8` plan (2 vCPU, 8 GB RAM, 100 GB disk) holds the full dataset. Note the service host and its **ClickHouse HTTPS** port from the connection information. The MCP server needs the HTTPS port, not the native-protocol port.
+
+### 2. Load the sample data (optional)
+
+You need [uv](https://docs.astral.sh/uv/). From a clone of this repository, with the service's admin credentials:
+
+```sh
+export CLICKHOUSE_HOST=<service-host> CLICKHOUSE_PORT=<https-port> CLICKHOUSE_SECURE=true
+export CLICKHOUSE_USER=avnadmin CLICKHOUSE_PASSWORD=<admin-password>
+NYC_TAXI_MONTHS=12 uv run --frozen python -m loader.nyc_taxi
+```
+
+ClickHouse reads the Parquet files directly from ClickHouse's public dataset bucket, about 12 seconds per month on `startup-8`. After each month the loader checks that the rows arrived in both tables before recording the month as loaded.
+
+| `NYC_TAXI_MONTHS` | Months | Rows | Disk |
+| --- | --- | --- | --- |
+| `1` | 2009-01 | 14,092,413 | about 0.6 GiB |
+| `12` (default) | all of 2009 | 170,896,055 | about 7 GiB |
+| `24` (maximum) | 2009 and 2010 | 339,897,217 | about 14 GiB |
+
+Re-running skips months that are already loaded, and clears and reloads a month that was interrupted. After an interrupted load, wait a minute before re-running, so ClickHouse finishes or cancels the old insert first. Nine rows in the 2010-12 file have pickup times in 2011-02; they are kept as published, and because they sit outside that month's partition, reloading an interrupted 2010-12 adds them again. To use your own data instead, skip this step, grant the read-only user access to your database as described in step 3, and change `CLICKHOUSE_DATABASE` in step 4.
+
+### 3. Create the read-only user
+
+With the same admin variables still set:
+
+```sh
+export MCP_READONLY_PASSWORD=$(openssl rand -hex 32)
+echo "$MCP_READONLY_PASSWORD"   # you need it in step 4
+uv run --frozen python -m loader.readonly_user
+```
+
+Afterwards `mcp_readonly` has exactly one direct grant, `SELECT` on `nyc_taxi`, and the setting `readonly = 2`, even if it existed before with other settings. Re-running sets the password to the current `MCP_READONLY_PASSWORD`. The database name `nyc_taxi` is fixed in the loader and the dashboard. To serve your own database as well, run this script, then `GRANT SELECT ON <database>.* TO mcp_readonly` yourself; re-running the script revokes that grant again.
+
+### 4. Create the Runtime application
+
+Create a Runtime application from this repository using the **Dockerfile**, with HTTP port **8000** and one replica. Fill the fields on the deploy screen:
+
+| Variable | Value |
+| --- | --- |
+| `CLICKHOUSE_HOST` | Service host from step 1. |
+| `CLICKHOUSE_PORT` | The ClickHouse **HTTPS** port from step 1. |
+| `CLICKHOUSE_USER` | `mcp_readonly` (prefilled). |
+| `CLICKHOUSE_PASSWORD` | The password from step 3. Mark it as a secret. |
+| `CLICKHOUSE_SECURE` | `true` (prefilled). Must be `true` or `false`. |
+| `CLICKHOUSE_DATABASE` | `nyc_taxi` (prefilled). |
+| `CLICKHOUSE_MCP_ALLOWED_HOSTS` | The application's public hostname, without `https://`. |
+| `CLICKHOUSE_MCP_AUTH_TOKEN` | Output of `openssl rand -hex 32`. Mark it as a secret. For Google sign-in, see [Authentication](#authentication). |
+| `MCP_MIDDLEWARE_MODULE` | `visual_tools` (prefilled) to enable the visual tools, or empty for upstream tools only. |
+
+`CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, and `CLICKHOUSE_MCP_ALLOWED_HOSTS` are required, and so is one way to authenticate: the token or Google sign-in. If one is empty or invalid, the container stops at once and its log names it.
+
+Do not add a service credential integration for ClickHouse: it provides the admin account and settings the MCP server cannot use as-is.
+
+`taxi_dashboard` is registered when the server starts, and only if `nyc_taxi.trips_hourly` exists and ClickHouse is reachable. If you load data after deploying, or ClickHouse was unreachable at startup (the log says "taxi_dashboard not registered"), redeploy.
+
+The Dockerfile's `HEALTHCHECK` is ignored by OCI-format builds such as Runtime's, so do not rely on it there.
+
+### 5. Connect a client
+
+Claude Code:
+
+```sh
+claude mcp add --transport http clickhouse https://<application-url>/mcp \
+  --header "Authorization: Bearer <CLICKHOUSE_MCP_AUTH_TOKEN>"
+```
+
+Clients that read `mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "clickhouse": {
+      "url": "https://<application-url>/mcp",
+      "headers": { "Authorization": "Bearer <CLICKHOUSE_MCP_AUTH_TOKEN>" }
+    }
+  }
+}
+```
+
+Then ask, for example: "Which hour of the day has the most taxi trips?" or "Show the taxi dashboard."
+
+## Authentication
+
+### Bearer token (default)
+
+Everyone shares the token in `CLICKHOUSE_MCP_AUTH_TOKEN`. To rotate it, set a new value, redeploy, and update every client.
+
+### Google sign-in
+
+mcp-clickhouse can run the MCP OAuth flow with Google, so each person signs in with their own account. MCP clients that support MCP OAuth discover the login from the server and start it themselves.
+
+1. In the Google Cloud Console, create an OAuth client of type **Web application** with the redirect URI `https://<application-url>/auth/callback`.
+2. In Runtime, add these variables and redeploy:
+
+   | Variable | Value |
+   | --- | --- |
+   | `FASTMCP_SERVER_AUTH` | `fastmcp.server.auth.providers.google.GoogleProvider` |
+   | `FASTMCP_SERVER_AUTH_GOOGLE_CLIENT_ID` | The OAuth client ID. |
+   | `FASTMCP_SERVER_AUTH_GOOGLE_CLIENT_SECRET` | The client secret. Mark it as a secret. |
+   | `FASTMCP_SERVER_AUTH_GOOGLE_BASE_URL` | `https://<application-url>` |
+
+3. Leave `CLICKHOUSE_MCP_AUTH_TOKEN` empty.
+
+The server keeps registered OAuth clients inside the container, so after a redeploy or restart people sign in again.
+
+**Limit sign-in to your Google Workspace.** The server accepts any Google account by default. To allow only your organisation, create the OAuth client in a Google Cloud project that belongs to your Workspace organisation and set the consent screen's user type to **Internal**. Google then refuses accounts outside the organisation. The `hd` parameter alone only pre-selects an account in the picker; it does not enforce anything.
+
+## Visual tools
+
+The optional `visual_tools` extension adds two tools that answer with interactive UIs, built with [Prefab](https://github.com/PrefectHQ/prefab) (`prefab-ui`, by PrefectHQ, Apache-2.0). FastMCP uses Prefab to return [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps): charts and tables that the client renders inside the conversation.
+
+- **`visualize_query`**: runs one read-only `SELECT` and shows a bar, line, area, or pie chart (or just a table), a sortable table of up to 5,000 rows, and the rows and bytes ClickHouse read with the query time. That last strip is what makes the speed visible: grouping 340 million raw trips takes 1 to 2 seconds on `startup-8`.
+- **`taxi_dashboard`**: trips by hour, tips as % of fares by payment type, trips by month and by weekday, with combined statistics, answered from the materialized view described below.
+
+**Materialized view.** The loader also creates `nyc_taxi.trips_hourly`, a `SummingMergeTree` rollup by day, hour, and payment type, and a materialized view, `nyc_taxi.trips_hourly_mv`, that adds every inserted batch of trips to it. `taxi_dashboard` reads the rollup. On `startup-8` with 340 million trips, its five queries read 318,095 rows (3.76 MiB) in 17 ms; the same charts from the raw table read 1.36 billion rows (7.91 GiB) in 7 s. To show the difference live, ask the same question twice:
+
+- "Using visualize_query, chart trips by hour of day from nyc_taxi.trips."
+- "Now chart the same thing from nyc_taxi.trips_hourly (it is pre-aggregated; use sum(trips))."
+
+Compare the "Rows read" and "Query time" tiles. Rows in the rollup may not be merged yet, so always aggregate it with `sum()`. Cash tips are not recorded in this data, so tip rates are meaningful for card payments only. Table comments tell the model both of these.
+
+**How it is added.** mcp-clickhouse loads the module named in `MCP_MIDDLEWARE_MODULE` at startup through its supported extension hook. The upstream server is not forked or patched; with the variable empty, the server is exactly upstream.
+
+**Which clients show the UI.** Claude (claude.ai), Claude Desktop, VS Code GitHub Copilot, Microsoft 365 Copilot, Goose, Postman, MCPJam, and Archestra.AI support MCP Apps. Other clients, including Claude Code, receive a text summary with the same statistics and a preview of the rows.
+
+**Versions.** `prefab-ui` is pinned to 0.21.1 because Prefab is under very active development.
+
+## Security
+
+- **Use the read-only user.** Its only grant is `SELECT` on `nyc_taxi`; ClickHouse also lets every user read some system tables (next point). The tools also send each query with `readonly` (never below 1) and a server-side time limit equal to `CLICKHOUSE_MCP_QUERY_TIMEOUT` (default 30 s), but the grants are the real enforcement.
+- **Use `readonly = 2` for your own users too.** A user whose profile has `readonly = 1` may not change any setting, so the time limit is skipped for it and only its profile limits apply. If a settings profile constrains `max_execution_time` (for example `max = 10`), set `CLICKHOUSE_MCP_QUERY_TIMEOUT` within that range, or ClickHouse rejects every query.
+- **The read-only user can read some ClickHouse system tables**, including `system.query_log`, which holds the text of recent queries from every user. ClickHouse masks passwords in `CREATE USER` and `ALTER USER` statements there. Do not point this template at a service where query text is sensitive.
+- **Bearer mode cannot tell users apart.** Give the token only to people who may read the whole database.
+- **Google sign-in admits any Google account** unless you use an Internal consent screen.
+
+## Local demo
+
+Requires Docker Compose v2 or `podman compose`, and uv.
+
+1. `cp .env.example .env` and fill each value with `openssl rand -hex 32`.
+2. Start ClickHouse, load one month, and create the read-only user:
+
+   ```sh
+   set -a; . ./.env; set +a
+   docker compose up -d --wait clickhouse
+   export CLICKHOUSE_HOST=localhost CLICKHOUSE_PORT=8123 CLICKHOUSE_SECURE=false
+   export CLICKHOUSE_USER=admin CLICKHOUSE_PASSWORD="$CLICKHOUSE_ADMIN_PASSWORD"
+   NYC_TAXI_MONTHS=1 uv run --frozen python -m loader.nyc_taxi
+   uv run --frozen python -m loader.readonly_user
+   ```
+
+3. `docker compose up -d --build mcp`, then connect to `http://localhost:8000/mcp` with the token from `.env`.
+
+With Podman, use `podman compose` in place of `docker compose`; `--wait` and the `mcp` service's wait for a healthy ClickHouse both work there, although `podman compose ps` does not print "(healthy)".
+
+`docker compose down` keeps the data. `docker compose down -v` deletes it.
+
+## Tests
+
+```sh
+uv run --frozen pytest            # unit tests, no network
+uv run --frozen pytest -m smoke   # against the local demo
+MCP_URL=https://<application-url> CLICKHOUSE_MCP_AUTH_TOKEN=<deployed token> uv run --frozen pytest -m smoke
+```
+
+The smoke tests need the server's bearer token. Locally it comes from `.env`, which mcp-clickhouse loads on import; against a deployment, export that deployment's token explicitly. Against a server using Google sign-in, only the two tests that need no token apply.
+
+## Upgrade
+
+mcp-clickhouse is pinned to a commit of its `main` branch, because the 0.8.0 release requires a FastMCP version without the OAuth fix that Google sign-in needs. To upgrade, change the URL in `pyproject.toml`, run `uv lock`, and run the tests. When upgrading clickhouse-connect (pinned below 2), also run the smoke tests with a `readonly = 1` user: the visual tools rely on its per-setting `readonly` flag to skip the query timeout for such users.
+
+## License
+
+The template code is licensed under the [MIT License](LICENSE). mcp-clickhouse, Prefab, ClickHouse, and other third-party components retain their own licenses.
