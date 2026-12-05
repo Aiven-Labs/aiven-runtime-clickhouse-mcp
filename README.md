@@ -127,6 +127,9 @@ mcp-clickhouse can run the MCP OAuth flow with Google, so each person signs in w
    | `FASTMCP_SERVER_AUTH_GOOGLE_CLIENT_ID` | The OAuth client ID. |
    | `FASTMCP_SERVER_AUTH_GOOGLE_CLIENT_SECRET` | The client secret. Mark it as a secret. |
    | `FASTMCP_SERVER_AUTH_GOOGLE_BASE_URL` | `https://<application-url>` |
+   | `CLICKHOUSE_MCP_ALLOWED_ORIGINS` | `https://<application-url>` |
+
+   The sign-in consent page posts back to the server from the browser. Without `CLICKHOUSE_MCP_ALLOWED_ORIGINS`, the server rejects that request with "Invalid Origin header".
 
 3. Leave `CLICKHOUSE_MCP_AUTH_TOKEN` empty.
 
