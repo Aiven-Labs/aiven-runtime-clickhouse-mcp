@@ -1,0 +1,27 @@
+[project]
+name = "aiven-runtime-clickhouse-mcp"
+version = "0.1.0"
+description = "The official ClickHouse MCP server on Aiven Runtime, with optional Prefab visual tools"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # main@461b0e4 requires fastmcp>=4.2.4, which OAuth mode needs. The 0.8.0 release on PyPI
+    # pins fastmcp<4.2.0. Move to the next PyPI release that includes this change.
+    "mcp-clickhouse @ https://github.com/ClickHouse/mcp-clickhouse/archive/461b0e4f9e4e35db23902dac36278764b30ea293.tar.gz",
+    "fastmcp[apps]>=4.2.4,<4.3.0",
+    "prefab-ui==0.21.1",
+    "clickhouse-connect>=1.14,<2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["smoke: needs a running server; see README 'Tests'"]
+addopts = "-m 'not smoke'"

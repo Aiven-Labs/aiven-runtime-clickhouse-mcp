@@ -1,0 +1,9 @@
+# Internal design notes and plans; not part of the public template
+docs/
+
+# Python and local environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
