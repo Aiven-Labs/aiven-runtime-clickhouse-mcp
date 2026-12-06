@@ -5,7 +5,7 @@ from fastmcp.exceptions import ToolError
 from mcp.client import advertise
 
 from tests.fakes import FakeClient, fake_clickhouse
-from visual_tools import MAX_ROWS, register_tools
+from visual_tools import APP_NOTE, MAX_ROWS, register_tools
 
 APPS = [advertise(UI_EXTENSION_ID, {})]  # a client that declares MCP Apps support, like claude.ai
 QUERY = "SELECT toHour(pickup_datetime) AS hour, count() AS trips FROM nyc_taxi.trips GROUP BY hour ORDER BY hour"
@@ -89,6 +89,15 @@ async def test_taxi_dashboard_returns_ui_and_text():
         result = await client.call_tool("taxi_dashboard", {})
     assert "$prefab" in result.structured_content
     assert "339,897,217 trips" in result.content[0].text
+    assert result.content[0].text.endswith(APP_NOTE)
+
+
+async def test_text_only_clients_do_not_get_the_app_note():
+    mcp = FastMCP("t")
+    register_tools(mcp, client_factory=fake_clickhouse())
+    async with Client(mcp) as client:
+        result = await client.call_tool("taxi_dashboard", {})
+    assert APP_NOTE not in result.content[0].text
 
 
 async def test_taxi_dashboard_sends_text_only_clients_the_terminal_layout_and_no_ui():
@@ -99,8 +108,8 @@ async def test_taxi_dashboard_sends_text_only_clients_the_terminal_layout_and_no
     assert result.structured_content is None
     text = result.content[0].text
     assert text.startswith("# NYC taxi trips, 2009-01 to 2010-12")
-    assert "## Trips by hour" in text and "█" in text
-    assert "| Payment type | Trips | Tip % |" in text
+    assert "## Trips per day by time of day" in text and "Weekends:" in text and "█" in text
+    assert "| Trips | Trips per day | Paid by card | Card tip rate |" in text
 
 
 async def test_visualize_query_sends_text_only_clients_bars_and_a_table():
@@ -162,3 +171,62 @@ async def test_visualize_query_schema_describes_its_arguments():
     assert props["y"]["description"]
     assert props["title"]["description"]
     assert f"{MAX_ROWS:,}" in tool.description
+
+
+async def test_dashboard_data_is_app_only_and_returns_the_app_state():
+    mcp = FastMCP("t")
+    register_tools(mcp, client_factory=fake_clickhouse())
+    async with Client(mcp) as client:
+        tool = next(t for t in await client.list_tools() if t.name == "dashboard_data")
+        result = await client.call_tool("dashboard_data", {"payment": "credit", "days": "weekends"})
+    assert tool.meta["ui"]["visibility"] == ["app"]
+    state = result.structured_content
+    assert {"title", "summary", "card_share", "card_tip", "rows_read", "by_hour", "by_month", "by_weekday"} <= set(state)
+    assert "(credit trips, weekends only)" in state["summary"]
+
+
+async def test_taxi_dashboard_filters_reach_every_query():
+    factory = fake_clickhouse()
+    mcp = FastMCP("t")
+    register_tools(mcp, client_factory=factory)
+    async with Client(mcp) as client:
+        result = await client.call_tool("taxi_dashboard", {"start": "2010-01", "end": "2010-06", "payment": "free"})
+    dashboard = [sql for sql in factory.seen if "trips_hourly" in sql]
+    assert len(dashboard) == 4
+    for sql in dashboard:
+        assert "day >= toDate('2010-01-01')" in sql and "payment_type = 'no_charge'" in sql
+    assert "(free trips, 2010-01 to 2010-06)" in result.content[0].text
+
+
+async def test_taxi_dashboard_app_has_filter_dropdowns_wired_to_dashboard_data():
+    mcp = FastMCP("t")
+    register_tools(mcp, client_factory=fake_clickhouse())
+    async with Client(mcp, extensions=APPS) as client:
+        result = await client.call_tool("taxi_dashboard", {"days": "weekdays"})
+    app = result.structured_content
+    view = str(app)
+    assert view.count("'type': 'Select'") == 5
+    assert "'tool': 'dashboard_data'" in view
+    assert app["state"]["days"] == "weekdays"
+    assert app["state"]["start"] == "2009-01" and app["state"]["end"] == "2010-12"  # from the loaded months
+
+
+async def test_bad_filters_are_reported_to_the_model():
+    mcp = FastMCP("t", mask_error_details=True)
+    register_tools(mcp, client_factory=fake_clickhouse())
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="start must be a month as YYYY-MM"):
+            await client.call_tool("taxi_dashboard", {"start": "January"})
+        with pytest.raises(ToolError, match="start month 2010-06 is after the end month 2010-01"):
+            await client.call_tool("dashboard_data", {"start": "2010-06", "end": "2010-01"})
+
+
+async def test_taxi_dashboard_can_read_the_raw_table():
+    factory = fake_clickhouse()
+    mcp = FastMCP("t")
+    register_tools(mcp, client_factory=factory)
+    async with Client(mcp) as client:
+        result = await client.call_tool("taxi_dashboard", {"source": "raw"})
+    dashboard = [sql for sql in factory.seen if "nyc_taxi.trips" in sql and "system.tables" not in sql]
+    assert len(dashboard) == 4 and not any("trips_hourly" in sql for sql in dashboard)
+    assert "339,897,217 trips from nyc_taxi.trips (raw table)" in result.content[0].text

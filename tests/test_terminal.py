@@ -12,7 +12,7 @@ def test_short_number_uses_k_m_b_with_one_decimal():
     assert short_number(13_437) == "13.4K"
     assert short_number(21_480_000) == "21.5M"
     assert short_number(1_360_000_000) == "1.4B"
-    assert short_number(2_000_000) == "2M"
+    assert short_number(2_000_000) == "2.0M"
     assert short_number(-13_437) == "-13.4K"
 
 

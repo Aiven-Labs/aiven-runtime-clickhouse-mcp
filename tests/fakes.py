@@ -9,15 +9,12 @@ DEFAULT_SUMMARY = {"read_rows": "339897217", "read_bytes": "1359588868", "elapse
 
 # Canned rows for each dashboard query, keyed like visual_tools.dashboard.QUERIES.
 DASHBOARD_ROWS: dict[str, tuple[tuple[str, ...], list[tuple]]] = {
-    "total": (("trips",), [(339897217,)]),
-    "by_hour": (("hour", "trips"), [(0, 13437340), (19, 21000000)]),
-    "tip_by_payment": (
-        ("payment_type", "trips", "tip_pct"),
-        [("cash", 232462439, 0.0), ("credit", 106508576, 18.7)],
-    ),
-    "by_month": (("month", "trips"), [("2009-01-01", 14092413), ("2010-12-01", 13819322)]),
+    "total": (("total_trips", "trips_per_day", "card_share", "card_tip_pct"), [(339897217, 464340.0, 31.3, 18.7)]),
+    "by_hour": (("hour", "weekdays", "weekends"), [(1, 9045.0, 25275.0), (19, 30973.0, 25562.0)]),
+    "by_month": (("month", "trips"), [("2009-01", 14092413), ("2010-12", 13819322)]),
     "by_weekday": (("weekday", "trips"), [(1, 42911295), (5, 55000000)]),
 }
+LOADED_MONTHS = ["2009-01", "2009-02", "2010-12"]
 
 
 @dataclass
@@ -71,25 +68,34 @@ def fake_clickhouse(
 ) -> Callable[[], FakeClient]:
     """A client factory that answers the table check, the dashboard queries, and any other SELECT."""
     from visual_tools import MAX_ROWS
-    from visual_tools.dashboard import QUERIES, TABLE_EXISTS_SQL
+    from visual_tools.dashboard import MONTHS_SQL, SOURCES, TABLE_EXISTS_SQL, queries
     from visual_tools.runner import limited
 
     default_rows = rows if rows is not None else [(0, 13437340), (1, 9978646)]
+    # Dashboard queries are recognised by what they select, so filtered versions match too.
+    selects = [(name, query.split(" FROM ")[0]) for source in SOURCES for name, query in queries(source=source).items()]
+    seen: list[str] = []
 
     def respond(sql: str) -> FakeResult:
         if sql == TABLE_EXISTS_SQL:
             return FakeResult(("c",), [(1 if table_present else 0,)])
         if fail_queries:
             raise RuntimeError("Code: 47. DB::Exception: Unknown identifier 'nope'")
-        for name, query in QUERIES.items():
-            if sql == limited(query, MAX_ROWS):
+        seen.append(sql)
+        if sql == limited(MONTHS_SQL, MAX_ROWS):
+            return FakeResult(("month",), [(m,) for m in LOADED_MONTHS])
+        inner = sql.removeprefix("SELECT * FROM (\n").rsplit("\n) LIMIT ", 1)[0]  # undo runner.limited()
+        for name, select in selects:
+            if inner.startswith(select + " FROM "):
                 cols, canned = DASHBOARD_ROWS[name]
                 if empty_rollup and name == "total":
-                    return FakeResult(("trips",), [(0,)])
+                    return FakeResult(cols, [(0, 0.0, None, None)])
                 return FakeResult(cols, canned)
         return FakeResult(columns, default_rows)
 
-    return lambda: FakeClient(respond)
+    factory = lambda: FakeClient(respond)  # noqa: E731
+    factory.seen = seen  # every SQL statement sent, for tests that check the filters reached ClickHouse
+    return factory
 
 
 def node_types(node: Any) -> list[str]:

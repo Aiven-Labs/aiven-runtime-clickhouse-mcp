@@ -17,20 +17,27 @@ def _is_number(value: Any) -> bool:
 
 
 def short_number(n: float) -> str:
-    """950, 13.4K, 21.5M, 1.4B; values under 1,000 keep up to two decimals."""
+    """950, 13.4K, 21.5M, 1.4B; values under 1,000 keep up to two decimals. Abbreviated values
+    always have one decimal, so a column of them lines up."""
     for limit, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
         if abs(n) >= limit:
-            return f"{n / limit:.1f}".removesuffix(".0") + suffix
+            return f"{n / limit:.1f}{suffix}"
     return f"{n:.2f}".rstrip("0").rstrip(".") if isinstance(n, float) else str(n)
 
 
-def bars(labels: Sequence[str], values: Sequence[float], fmt: Callable[[float], str] = short_number) -> str:
-    """One line per value: the label, a bar scaled to the largest value, and the formatted value."""
+def bars(
+    labels: Sequence[str],
+    values: Sequence[float],
+    fmt: Callable[[float], str] = short_number,
+    top: float | None = None,
+) -> str:
+    """One line per value: the label, a bar scaled to the largest value (or to `top`, so several
+    groups of bars can share a scale), and the formatted value."""
     if not labels:
         return ""
     labels = [label if len(label) <= LABEL_WIDTH else label[: LABEL_WIDTH - 1] + "…" for label in labels]
     width = max(len(label) for label in labels)
-    top = max((v for v in values if v > 0), default=0)
+    top = top if top is not None else max((v for v in values if v > 0), default=0)
     lines = []
     for label, value in zip(labels, values):
         filled = 0 if value <= 0 or top == 0 else max(1, round(BAR_WIDTH * value / top))
@@ -48,8 +55,11 @@ def _cell(value: Any) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def markdown_table(columns: Sequence[str], rows: Sequence[dict], limit: int = TABLE_ROWS) -> str:
-    """A markdown table of the first `limit` rows; numeric columns are right-aligned."""
+def markdown_table(
+    columns: Sequence[str], rows: Sequence[dict], limit: int = TABLE_ROWS, right: Sequence[str] = ()
+) -> str:
+    """A markdown table of the first `limit` rows; numeric columns, and those named in `right`,
+    are right-aligned."""
     if not rows:
         return "No rows."
     shown = rows[:limit]
@@ -60,7 +70,7 @@ def markdown_table(columns: Sequence[str], rows: Sequence[dict], limit: int = TA
 
     lines = [
         "| " + " | ".join(_cell(c) for c in columns) + " |",
-        "| " + " | ".join("---:" if numeric_column(c) else "---" for c in columns) + " |",
+        "| " + " | ".join("---:" if c in right or numeric_column(c) else "---" for c in columns) + " |",
         *("| " + " | ".join(_cell(row.get(c)) for c in columns) + " |" for row in shown),
     ]
     if len(rows) > limit:

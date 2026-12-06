@@ -38,7 +38,7 @@ def charts(payload: dict) -> list[dict]:
 def test_every_query_reads_the_rollup_with_summing_semantics():
     for name, sql in d.QUERIES.items():
         assert d.ROLLUP in sql, name
-        assert "sum(trips)" in sql, name
+        assert re.search(r"sum(If)?\(trips", sql), name
         assert "count(" not in sql and "avg(" not in sql, name
         assert re.search(r"nyc_taxi\.trips\b(?!_hourly)", sql) is None, name
 
@@ -68,7 +68,7 @@ def test_empty_rollup_fails_fast_with_a_clear_message():
 
 
 def test_total_stats_sums_all_queries():
-    assert d.total_stats(d.run_dashboard(fake_run)) == QueryStats(5 * 63619, 5 * 636190, 5 * 3000000)
+    assert d.total_stats(d.run_dashboard(fake_run)) == QueryStats(4 * 63619, 4 * 636190, 4 * 3000000)
 
 
 def test_weekday_numbers_become_names():
@@ -79,60 +79,79 @@ def test_weekday_numbers_become_names():
 def test_title_follows_the_loaded_months():
     results = d.run_dashboard(fake_run)
     assert d.title(results) == "NYC taxi trips, 2009-01 to 2010-12"
-    results["by_month"] = outcome("by_month", [("2009-01-01", 14092413), ("2009-12-01", 14583404)])
+    results["by_month"] = outcome("by_month", [("2009-01", 14092413), ("2009-12", 14583404)])
     assert d.title(results) == "NYC taxi trips, 2009-01 to 2009-12"
     assert "NYC taxi trips, 2009-01 to 2009-12" in str(d.dashboard_view(results).to_json())
 
 
-def test_dashboard_view_has_four_charts_and_stats():
+def test_dashboard_view_has_three_charts_headline_numbers_and_stats():
     types = node_types(d.dashboard_view(d.run_dashboard(fake_run)).to_json()["view"])
-    assert types.count("BarChart") == 3
-    assert types.count("LineChart") == 1
-    assert types.count("Metric") == 3
+    assert types.count("BarChart") == 1
+    assert types.count("LineChart") == 2
+    assert types.count("Metric") == 4 + 3
 
 
-def test_every_chart_axis_and_series_is_a_key_of_its_data():
-    found = charts(d.dashboard_view(d.run_dashboard(fake_run)).to_json())
-    assert len(found) == 4
-    assert sorted(chart["xAxis"] for chart in found) == ["hour", "month", "payment_type", "weekday"]
+def test_headline_numbers_are_formatted_and_bound():
+    payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
+    state = payload["state"]["d"]
+    assert (state["trips"], state["trips_per_day"], state["card_share"], state["card_tip"]) == (
+        "339.9M",
+        "464,340",
+        "31.3%",
+        "18.7%",
+    )
+    assert "{{ d.card_tip }}" in str(payload["view"])
+
+
+def bound_rows(payload: dict, chart: dict) -> list[dict]:
+    """The rows a chart's "{{ d.<key> }}" binding points at in the app's initial state."""
+    key = re.fullmatch(r"\{\{ d\.(\w+) \}\}", chart["data"]).group(1)
+    return payload["state"]["d"][key]
+
+
+def test_every_chart_axis_and_series_is_a_key_of_its_bound_data():
+    payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
+    found = charts(payload)
+    assert len(found) == 3
+    assert sorted(chart["xAxis"] for chart in found) == ["month", "time", "weekday"]
     for chart in found:
-        keys = set(chart["data"][0])
+        keys = set(bound_rows(payload, chart)[0])
         assert chart["xAxis"] in keys
         assert {s["dataKey"] for s in chart["series"]} <= keys
     weekday = next(c for c in found if c["xAxis"] == "weekday")
-    assert [row["weekday"] for row in weekday["data"]] == ["Mon", "Fri"]
+    assert [row["weekday"] for row in bound_rows(payload, weekday)] == ["Mon", "Fri"]
 
 
-def test_tip_chart_label_carries_the_cash_caveat():
-    view = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
-    assert "Tips as % of fares, by payment type (card tips only; cash tips are not recorded)" in str(view)
+def test_card_tip_rate_is_na_when_no_card_fares_match():
+    results = d.run_dashboard(fake_run)
+    results["total"] = outcome("total", [(232462439, 317572.0, 0.0, None)])
+    assert d.headline(results)["card_tip"] == "n/a"
+    assert d.headline(results)["card_share"] == "0.0%"
 
 
 def test_dashboard_text():
     text = d.dashboard_text(d.run_dashboard(fake_run))
-    assert text.startswith("NYC taxi trips, 2009-01 to 2010-12: 339,897,217 trips.")
-    assert "from nyc_taxi.trips_hourly, the rollup a materialized view keeps up to date" in text
-    assert "credit 18.7%" in text
-    assert "(cash tips are not recorded)." in text
-    assert "Busiest hour: 19 (21,000,000 trips)." in text
+    assert text.startswith("NYC taxi trips, 2009-01 to 2010-12: 339,897,217 trips from nyc_taxi.trips_hourly (materialized view).")
+    assert "464,340 trips per day; 31.3% paid by card; card tip rate 18.7%" in text
+    assert "Busiest time on weekdays: 7 PM (30,973 trips per day)." in text
+    assert "Busiest time on weekends: 7 PM (25,562 trips per day)." in text
     assert "Busiest weekday: Fri (55,000,000 trips)." in text
 
 
-def test_dashboard_text_renders_a_missing_tip_pct_as_na():
+def test_dashboard_text_renders_a_missing_tip_rate_as_na():
     results = d.run_dashboard(fake_run)
-    results["tip_by_payment"] = outcome("tip_by_payment", [("cash", 232462439, None), ("credit", 106508576, 18.7)])
+    results["total"] = outcome("total", [(232462439, 317572.0, 0.0, None)])
     text = d.dashboard_text(results)
-    assert "cash n/a" in text
+    assert "card tip rate n/a" in text
     assert "None" not in text
-    assert "credit 18.7%" in text
 
 
 def test_dashboard_text_survives_empty_groups():
     results = d.run_dashboard(fake_run)
-    for name in ("by_hour", "tip_by_payment", "by_month", "by_weekday"):
+    for name in ("by_hour", "by_month", "by_weekday"):
         results[name] = outcome(name, [])
     text = d.dashboard_text(results)
-    assert text.startswith("NYC taxi trips: 339,897,217 trips.")
+    assert text.startswith("NYC taxi trips: 339,897,217 trips from")
     assert "Busiest" not in text
 
 
@@ -161,3 +180,106 @@ def test_table_exists_survives_a_failing_close(caplog):
     client = FailingClose(lambda sql: FakeResult(("c",), [(1,)]))
     assert d.table_exists(lambda: client) is True
     assert "Closing the ClickHouse client failed" in caplog.text
+
+
+def test_filters_that_match_nothing_say_so_instead_of_blaming_the_load():
+    def run(sql: str) -> QueryOutcome:
+        return outcome("total", [(0,)])
+
+    with pytest.raises(ValueError, match=r"No trips match these filters \(dispute trips, weekends only\)"):
+        d.run_dashboard(run, d.Filters(payment="dispute", days="weekends"))
+
+
+def test_every_query_keeps_to_the_loaded_years_so_sources_and_views_agree():
+    assert d.queries() == d.QUERIES
+    for source in d.SOURCES:
+        for name, sql in d.queries(source=source).items():
+            assert "IN (2009, 2010)" in sql, (source, name)
+    assert d.QUERIES["by_hour"].endswith("WHERE toYear(day) IN (2009, 2010) GROUP BY hour ORDER BY hour")
+
+
+@pytest.mark.parametrize("hour,label", [(0, "12 AM"), (1, "1 AM"), (11, "11 AM"), (12, "12 PM"), (13, "1 PM"), (23, "11 PM")])
+def test_clock_labels(hour, label):
+    assert d.clock(hour) == label
+
+
+def test_time_of_day_chart_has_a_line_for_weekdays_and_weekends():
+    payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
+    chart = next(c for c in charts(payload) if c["xAxis"] == "time")
+    assert [s["dataKey"] for s in chart["series"]] == ["weekdays", "weekends"]
+    assert [row["time"] for row in bound_rows(payload, chart)] == ["1 AM", "7 PM"]
+
+
+def test_terminal_draws_weekdays_and_weekends_on_one_scale():
+    text = d.dashboard_terminal(d.run_dashboard(fake_run))
+    lines = text.splitlines()
+    weekday_1am = next(l for l in lines[lines.index("Weekdays:"):] if l.startswith("1 AM"))
+    weekend_7pm = next(l for l in lines[lines.index("Weekends:"):] if l.startswith("7 PM"))
+    # 9,045 against the shared top of 30,973 is about 9 blocks of 30; 25,562 is about 25.
+    assert weekday_1am.count("█") == round(30 * 9045 / 30973)
+    assert weekend_7pm.count("█") == round(30 * 25562 / 30973)
+
+
+def test_a_days_filter_leaves_one_line():
+    results = d.run_dashboard(fake_run)
+    results["by_hour"] = outcome("by_hour", [(1, None, 25275.0), (19, None, 25562.0)])
+    text = d.dashboard_terminal(results, d.Filters(days="weekends"))
+    assert "Weekends:" in text and "Weekdays:" not in text
+    assert "Busiest time on weekdays" not in d.dashboard_text(results)
+
+
+def test_raw_source_asks_the_same_questions_of_the_raw_table():
+    raw = d.queries(d.Filters(start="2010-06", days="weekends"), "raw")
+    assert set(raw) == set(d.QUERIES)
+    for name, sql in raw.items():
+        assert "FROM nyc_taxi.trips " in sql or sql.endswith("FROM nyc_taxi.trips"), name
+        assert "trips_hourly" not in sql and "sum(trips)" not in sql and "sumIf(trips" not in sql, name
+        assert "toDate(pickup_datetime) >= toDate('2010-06-01')" in sql, name
+        assert "toDayOfWeek(toDate(pickup_datetime)) >= 6" in sql, name
+
+
+def test_unknown_source_is_rejected():
+    with pytest.raises(ValueError, match="source must be one of rollup, raw"):
+        d.run_dashboard(fake_run, source="cache")
+
+
+def test_summary_names_the_table_read():
+    results = d.run_dashboard(fake_run)
+    assert d.dashboard_state(results, source="raw")["summary"] == "339,897,217 trips from nyc_taxi.trips (raw table)."
+    assert d.dashboard_state(results)["summary"] == "339,897,217 trips from nyc_taxi.trips_hourly (materialized view)."
+
+
+def test_app_shows_a_loading_indicator_while_it_queries():
+    payload = d.dashboard_view(d.run_dashboard(fake_run), source="raw")
+    app = payload.to_json()
+    assert app["state"]["source"] == "raw" and app["state"]["loading"] is False
+    view = str(app["view"])
+    assert "Querying ClickHouse" in view and "'loading'" in view
+
+
+def test_the_full_loaded_range_counts_as_no_filter():
+    assert d.within_loaded_years(d.Filters(start="2009-01", end="2010-12")) == d.Filters()
+    assert d.within_loaded_years(d.Filters(start="2009-01", end="2010-06")) == d.Filters(end="2010-06")
+
+
+def test_model_summary_explains_the_date_range():
+    assert "covers 2009-01 to 2010-12" in d.dashboard_text(d.run_dashboard(fake_run))
+
+
+def test_terminal_shows_what_clickhouse_did_as_a_table():
+    text = d.dashboard_terminal(d.run_dashboard(fake_run))
+    assert "## What ClickHouse did (4 queries combined)" in text
+    assert text.rstrip().endswith("| Query time | 12 ms |")  # last thing in the layout
+    assert "|  | Materialized view |\n| --- | ---: |\n| Rows read | 254,476 |" in text
+
+
+def test_terminal_also_explains_the_date_range():
+    assert d.DATE_RANGE_NOTE in d.dashboard_terminal(d.run_dashboard(fake_run))
+
+
+def test_statistics_table_has_a_row_per_metric_and_a_column_per_source():
+    lines = d.stats_table(d.QueryStats(254452, 3690000, 29000000), "rollup").splitlines()
+    assert lines[0] == "|  | Materialized view |"
+    assert lines[1] == "| --- | ---: |"
+    assert lines[2:] == ["| Rows read | 254,452 |", "| Data read | 3.52 MiB |", "| Query time | 29 ms |"]
+    assert "|  | Raw table |" in d.stats_table(d.QueryStats(1, 1, 1), "raw")
