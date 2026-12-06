@@ -16,6 +16,7 @@ from prefab_ui.components.charts import BarChart, ChartSeries, LineChart
 
 from .render import stats_sentence, stats_strip
 from .runner import ClientFactory, QueryOutcome, QueryStats
+from .terminal import bars, markdown_table
 from .values import format_count
 
 logger = logging.getLogger("visual-tools")
@@ -98,7 +99,7 @@ def dashboard_view(results: dict[str, QueryOutcome]) -> PrefabApp:
         with Grid(columns=2):
             with Column(gap=2):
                 Muted("Trips by hour of day")
-                BarChart(data=results["by_hour"].rows, series=trips, x_axis="hour")
+                BarChart(data=results["by_hour"].rows, series=trips, x_axis="hour", value_format="compact")
             with Column(gap=2):
                 Muted("Tips as % of fares, by payment type (card tips only; cash tips are not recorded)")
                 BarChart(
@@ -108,10 +109,15 @@ def dashboard_view(results: dict[str, QueryOutcome]) -> PrefabApp:
                 )
             with Column(gap=2):
                 Muted("Trips by month")
-                LineChart(data=results["by_month"].rows, series=trips, x_axis="month")
+                LineChart(data=results["by_month"].rows, series=trips, x_axis="month", value_format="compact")
             with Column(gap=2):
                 Muted("Trips by weekday")
-                BarChart(data=with_weekday_names(results["by_weekday"].rows), series=trips, x_axis="weekday")
+                BarChart(
+                    data=with_weekday_names(results["by_weekday"].rows),
+                    series=trips,
+                    x_axis="weekday",
+                    value_format="compact",
+                )
     return PrefabApp(title="NYC taxi dashboard", view=view)
 
 
@@ -135,3 +141,29 @@ def dashboard_text(results: dict[str, QueryOutcome]) -> str:
             busiest = max(rows, key=lambda r: r["trips"])
             lines.append(f"Busiest {label}: {busiest[key]} ({format_count(int(busiest['trips']))} trips).")
     return "\n".join(lines)
+
+
+def dashboard_terminal(results: dict[str, QueryOutcome]) -> str:
+    """The dashboard for clients that do not render MCP Apps: bars and a table, as text."""
+    by_hour = results["by_hour"].rows
+    by_month = results["by_month"].rows
+    by_weekday = with_weekday_names(results["by_weekday"].rows)
+    tips = [
+        {"Payment type": r["payment_type"], "Trips": int(r["trips"]), "Tip %": r["tip_pct"]}
+        for r in results["tip_by_payment"].rows
+    ]
+    sections = [
+        f"# {title(results)}",
+        f"{format_count(_trips(results['total']))} trips, answered from {ROLLUP}. "
+        f"All {len(results)} queries combined: {stats_sentence(total_stats(results))}",
+        "## Trips by hour",
+        bars([f"{int(r['hour']):02d}" for r in by_hour], [int(r["trips"]) for r in by_hour]),
+        "## Tips as % of fares, by payment type",
+        markdown_table(["Payment type", "Trips", "Tip %"], tips),
+        "Cash tips are not recorded, so only card tip rates are meaningful.",
+        "## Trips by month",
+        bars([r["month"][:7] for r in by_month], [int(r["trips"]) for r in by_month]),
+        "## Trips by weekday",
+        bars([r["weekday"] for r in by_weekday], [int(r["trips"]) for r in by_weekday]),
+    ]
+    return "\n\n".join(section for section in sections if section)

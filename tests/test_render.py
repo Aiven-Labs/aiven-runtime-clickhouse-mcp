@@ -3,7 +3,15 @@ import json
 import pytest
 
 from tests.fakes import node_types
-from visual_tools.render import ChartSpec, check_columns, check_shape, query_text, query_view
+from visual_tools.render import (
+    TERMINAL_BAR_ROWS,
+    ChartSpec,
+    check_columns,
+    check_shape,
+    query_terminal,
+    query_text,
+    query_view,
+)
 from visual_tools.runner import QueryOutcome, QueryStats
 
 ROWS = [{"hour": 0, "trips": 13437340}, {"hour": 1, "trips": 9978646}]
@@ -212,3 +220,61 @@ def test_numeric_strings_and_words_sortable():
     out = QueryOutcome(["a", "b"], rows, OUT.stats, False)
     table = find(view_json(ChartSpec(chart="table"), out), "DataTable")
     assert [c["sortable"] for c in table["columns"]] == [False, True]
+
+
+def table_columns(view_json: str) -> dict[str, dict]:
+    columns = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("type") == "DataTable":
+                columns.update({c["header"]: c for c in node["columns"]})
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(json.loads(view_json))
+    return columns
+
+
+def test_large_numeric_columns_get_separators_but_years_do_not():
+    out = QueryOutcome(["year", "trips"], [{"year": 2009, "trips": 170_000_000}], OUT.stats, False)
+    columns = table_columns(json.dumps(query_view(ChartSpec(chart="table"), out).to_json()))
+    assert columns["trips"].get("format") == "number"
+    assert "format" not in columns["year"]
+
+
+def test_cartesian_charts_use_compact_axis_labels():
+    view = json.dumps(query_view(ChartSpec(chart="bar", x="hour", y=("trips",)), OUT).to_json())
+    assert '"valueFormat": "compact"' in view
+
+
+def test_terminal_result_has_stats_bars_and_table():
+    text = query_terminal(ChartSpec(chart="bar", x="hour", y=("trips",)), OUT)
+    assert text.startswith("ClickHouse read 339,897,217 rows")
+    assert "```" in text and "| hour | trips |" in text
+
+
+def test_terminal_pie_shows_shares_of_the_total():
+    out = QueryOutcome(["p", "n"], [{"p": "card", "n": 75}, {"p": "cash", "n": 25}], OUT.stats, False)
+    text = query_terminal(ChartSpec(chart="pie", x="p", y=("n",)), out)
+    assert "75.0%" in text and "25.0%" in text
+
+
+def test_terminal_names_extra_y_columns_that_only_the_table_shows():
+    out = QueryOutcome(["h", "a", "b"], [{"h": 0, "a": 1, "b": 2}], OUT.stats, False)
+    assert "Bars show a; b are in the table." in query_terminal(ChartSpec(chart="line", x="h", y=("a", "b")), out)
+
+
+def test_terminal_skips_bars_for_tables_and_long_results():
+    rows = [{"k": str(i), "v": i} for i in range(TERMINAL_BAR_ROWS + 1)]
+    out = QueryOutcome(["k", "v"], rows, OUT.stats, False)
+    assert "█" not in query_terminal(ChartSpec(chart="bar", x="k", y=("v",)), out)
+    assert "█" not in query_terminal(ChartSpec(chart="table"), OUT)
+
+
+def test_terminal_says_when_the_result_was_truncated():
+    out = QueryOutcome(OUT.columns, ROWS, OUT.stats, True)
+    assert "aggregate or add a LIMIT" in query_terminal(ChartSpec(chart="table"), out)

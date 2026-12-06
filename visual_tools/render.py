@@ -11,11 +11,13 @@ from prefab_ui.components import Column, DataTable, DataTableColumn, Grid, Headi
 from prefab_ui.components.charts import AreaChart, BarChart, ChartSeries, LineChart, PieChart
 
 from .runner import QueryOutcome, QueryStats
+from .terminal import bars, markdown_table
 from .values import format_bytes, format_count, format_seconds
 
 CHART_TYPES = ("bar", "line", "area", "pie", "table")
 PREVIEW_ROWS = 10
 PIE_MAX_SLICES = 20
+TERMINAL_BAR_ROWS = 30
 
 
 @dataclass(frozen=True)
@@ -95,11 +97,11 @@ def _chart(spec: ChartSpec, rows: list[dict], keys: dict[str, str]) -> None:
     data = [{k: (numeric(v) if k in y_keys else v) for k, v in row.items()} for row in rows]
     series = [ChartSeries(dataKey=keys[y], label=y) for y in spec.y]
     if spec.chart == "bar":
-        BarChart(data=data, series=series, x_axis=keys[spec.x])
+        BarChart(data=data, series=series, x_axis=keys[spec.x], value_format="compact")
     elif spec.chart == "line":
-        LineChart(data=data, series=series, x_axis=keys[spec.x])
+        LineChart(data=data, series=series, x_axis=keys[spec.x], value_format="compact")
     elif spec.chart == "area":
-        AreaChart(data=data, series=series, x_axis=keys[spec.x])
+        AreaChart(data=data, series=series, x_axis=keys[spec.x], value_format="compact")
     elif spec.chart == "pie":
         PieChart(data=data, data_key=keys[spec.y[0]], name_key=keys[spec.x], show_legend=True)
 
@@ -114,6 +116,13 @@ def _mixed(column: str, rows: list[dict]) -> bool:
     has_number = any(_is_number(v) for v in values)
     numeric_text = any(isinstance(v, str) and numeric(v) is not None for v in values)
     return (has_number and has_text) or numeric_text
+
+
+def _separated(column: str, rows: list[dict]) -> bool:
+    """Numeric columns with values of 10,000 or more get thousands separators; smaller ones,
+    such as years, are left alone so 2009 does not become 2,009."""
+    values = [row[column] for row in rows if row[column] is not None]
+    return bool(values) and all(_is_number(v) for v in values) and max(abs(v) for v in values) >= 10_000
 
 
 def query_view(spec: ChartSpec, outcome: QueryOutcome) -> PrefabApp:
@@ -131,7 +140,12 @@ def query_view(spec: ChartSpec, outcome: QueryOutcome) -> PrefabApp:
             # Columns mixing numbers and strings, or holding numbers as strings, are not sortable:
             # the table's auto-sort compares them as text.
             columns=[
-                DataTableColumn(key=keys[c], header=c, sortable=not _mixed(c, outcome.rows))
+                DataTableColumn(
+                    key=keys[c],
+                    header=c,
+                    sortable=not _mixed(c, outcome.rows),
+                    format="number" if _separated(c, outcome.rows) else None,
+                )
                 for c in outcome.columns
             ],
             rows=rows,
@@ -156,3 +170,36 @@ def query_text(outcome: QueryOutcome) -> str:
     if len(outcome.rows) > PREVIEW_ROWS:
         lines.append(f"{format_count(len(outcome.rows) - PREVIEW_ROWS)} more rows are not shown here.")
     return "\n".join(lines)
+
+
+def _terminal_chart(spec: ChartSpec, outcome: QueryOutcome) -> list[str]:
+    """Bars for a chart of at most TERMINAL_BAR_ROWS rows; nothing for tables or longer results."""
+    if spec.chart == "table" or not spec.x or not spec.y or len(outcome.rows) > TERMINAL_BAR_ROWS:
+        return []
+    y = spec.y[0]
+    values = [numeric(row.get(y)) for row in outcome.rows]
+    if all(v is None for v in values):
+        return []
+    labels = ["" if row.get(spec.x) is None else str(row.get(spec.x)) for row in outcome.rows]
+    numbers = [v or 0.0 for v in values]
+    if spec.chart == "pie":
+        total = sum(v for v in numbers if v > 0)
+        shares = [100 * v / total if total else 0.0 for v in numbers]
+        return [bars(labels, shares, fmt=lambda v: f"{v:.1f}%")]
+    parts = [bars(labels, numbers)]
+    if len(spec.y) > 1:
+        parts.append(f"Bars show {y}; {', '.join(spec.y[1:])} are in the table.")
+    return parts
+
+
+def query_terminal(spec: ChartSpec, outcome: QueryOutcome) -> str:
+    """The result for clients that do not render MCP Apps: bars and a markdown table, as text."""
+    sections = [f"# {spec.title}"] if spec.title else []
+    sections.append(stats_sentence(outcome.stats))
+    sections += _terminal_chart(spec, outcome)
+    sections.append(markdown_table(outcome.columns, outcome.rows))
+    if outcome.truncated:
+        sections.append(
+            f"The query returned more than {format_count(len(outcome.rows))} rows; aggregate or add a LIMIT to see the rest."
+        )
+    return "\n\n".join(sections)
