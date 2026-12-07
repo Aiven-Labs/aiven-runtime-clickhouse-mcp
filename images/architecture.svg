@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" role="img" aria-labelledby="title desc">
+  <title id="title">What starts up</title>
+  <desc id="desc">An MCP client connects over HTTPS to mcp-clickhouse on Aiven Runtime port 8000, which checks a bearer token or Google sign-in and offers the ClickHouse tools plus the optional visual tools. The server connects over TLS, as a read-only user, to Aiven for ClickHouse, which holds nyc_taxi.trips with one row per trip and nyc_taxi.trips_hourly, a rollup kept up to date by a materialized view.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-mv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b45309"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .title { font-size: 17px; font-weight: 600; }
+    .body { font-size: 13px; fill: #334155; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #0f172a; }
+    .label { font-size: 12.5px; fill: #334155; }
+    .note { font-size: 12px; fill: #b45309; }
+  </style>
+
+  <rect width="960" height="400" rx="12" fill="#ffffff"/>
+
+  <!-- MCP client -->
+  <rect x="24" y="130" width="190" height="140" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="119" y="168" class="title" text-anchor="middle">MCP client</text>
+  <text x="119" y="196" class="body" text-anchor="middle">claude.ai, Claude Code,</text>
+  <text x="119" y="214" class="body" text-anchor="middle">or any MCP client over</text>
+  <text x="119" y="232" class="body" text-anchor="middle">streamable HTTP</text>
+
+  <!-- client to runtime -->
+  <line x1="216" y1="200" x2="298" y2="200" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="257" y="190" class="label" text-anchor="middle">HTTPS</text>
+  <text x="257" y="222" class="label" text-anchor="middle">/mcp</text>
+
+  <!-- Aiven Runtime -->
+  <rect x="302" y="40" width="320" height="320" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="462" y="70" class="title" text-anchor="middle">Aiven Runtime</text>
+  <rect x="322" y="86" width="280" height="256" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="462" y="112" class="mono" text-anchor="middle">mcp-clickhouse  :8000</text>
+  <text x="462" y="131" class="body" text-anchor="middle">upstream package, unmodified</text>
+
+  <text x="340" y="164" class="title" style="font-size:13.5px">Sign-in</text>
+  <text x="340" y="184" class="body">bearer token or Google sign-in</text>
+
+  <text x="340" y="216" class="title" style="font-size:13.5px">Tools</text>
+  <text x="340" y="236" class="mono">run_query, list_databases,</text>
+  <text x="340" y="254" class="mono">list_tables, …</text>
+  <text x="340" y="282" class="body">optional, added through the hook:</text>
+  <text x="340" y="300" class="mono">visualize_query, taxi_dashboard</text>
+  <text x="340" y="326" class="body"><tspan class="mono">/health</tspan> answers without credentials</text>
+
+  <!-- runtime to clickhouse -->
+  <line x1="624" y1="200" x2="682" y2="200" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="653" y="182" class="label" text-anchor="middle">TLS</text>
+  <text x="653" y="224" class="label" text-anchor="middle">read-only</text>
+  <text x="653" y="240" class="label" text-anchor="middle">user</text>
+
+  <!-- Aiven for ClickHouse -->
+  <rect x="686" y="40" width="250" height="320" rx="10" fill="#fefce8" stroke="#eab308" stroke-width="1.5"/>
+  <text x="811" y="70" class="title" text-anchor="middle">Aiven for ClickHouse</text>
+
+  <rect x="706" y="92" width="210" height="70" rx="8" fill="#ffffff" stroke="#facc15" stroke-width="1.2"/>
+  <text x="811" y="120" class="mono" text-anchor="middle">nyc_taxi.trips</text>
+  <text x="811" y="142" class="body" text-anchor="middle">one row per trip</text>
+
+  <line x1="811" y1="166" x2="811" y2="228" stroke="#b45309" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-mv)"/>
+  <text x="823" y="194" class="note">materialized view</text>
+  <text x="823" y="210" class="note">on every insert</text>
+
+  <rect x="706" y="232" width="210" height="70" rx="8" fill="#ffffff" stroke="#facc15" stroke-width="1.2"/>
+  <text x="811" y="260" class="mono" text-anchor="middle">nyc_taxi.trips_hourly</text>
+  <text x="811" y="282" class="body" text-anchor="middle">hourly rollup</text>
+
+  <text x="811" y="332" class="body" text-anchor="middle">loaded from public Parquet files</text>
+</svg>

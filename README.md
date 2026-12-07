@@ -6,17 +6,7 @@ Run the official [ClickHouse MCP server](https://github.com/ClickHouse/mcp-click
 
 ## What starts up
 
-```text
-MCP client --HTTPS--> Aiven Runtime :8000 (mcp-clickhouse)
-                          |  bearer token or Google sign-in
-                          |  tools: run_query, list_databases, list_tables, ...
-                          |       + visualize_query, taxi_dashboard (optional)
-                          |
-                          +--TLS, read-only user--> Aiven for ClickHouse
-                                                     nyc_taxi.trips          one row per trip
-                                                     nyc_taxi.trips_hourly   rollup kept up to date
-                                                                             by a materialized view
-```
+![An MCP client connects over HTTPS to mcp-clickhouse on Aiven Runtime, which checks a bearer token or Google sign-in and offers the ClickHouse tools plus the optional visual tools. The server reads Aiven for ClickHouse over TLS as a read-only user: nyc_taxi.trips holds one row per trip, and a materialized view keeps the nyc_taxi.trips_hourly rollup up to date.](images/architecture.svg)
 
 The server is the upstream `mcp-clickhouse` package, unmodified. The MCP endpoint is `/mcp` (streamable HTTP). `/health` answers without credentials and reports whether the server can reach ClickHouse.
 
