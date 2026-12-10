@@ -153,8 +153,9 @@ REBUILD_ROLLUP = (
 # mcp-clickhouse's list_tables returns table comments, so these steer the model to the rollup and
 # to sum(). Set on every run, so tables created by an older loader get them too.
 TRIPS_COMMENT = (
-    "NYC yellow-cab trips, one row per trip. For counts and sums by day, hour or payment_type, "
-    f"{ROLLUP_TABLE} answers far faster."
+    "NYC yellow-cab trips, one row per trip, including about 20,000 with an impossible distance or "
+    f"fare. For counts and sums by day, hour or payment_type, {ROLLUP_TABLE} answers far faster. It "
+    f"leaves those trips out, so to compare a result with it, add WHERE {CLEAN_TRIPS}."
 )
 ROLLUP_COMMENT = (
     f"Hourly rollup of {DATABASE}.trips by day, hour and payment_type, kept up to date by the "

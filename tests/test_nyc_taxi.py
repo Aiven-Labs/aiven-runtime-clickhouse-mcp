@@ -159,6 +159,7 @@ def test_schema_creates_the_database_first_and_the_view_after_its_tables():
 
 def test_table_comments_steer_the_model_and_are_escaped():
     assert "nyc_taxi.trips_hourly" in nt.TRIPS_COMMENT
+    assert f"add WHERE {nt.CLEAN_TRIPS}" in nt.TRIPS_COMMENT  # or raw counts look like lost rollup rows
     assert "always aggregate with sum()" in nt.ROLLUP_COMMENT
     assert "payment_type = 'credit'" in nt.ROLLUP_COMMENT
     assert nt.SET_COMMENTS[1] == f"ALTER TABLE nyc_taxi.trips_hourly MODIFY COMMENT {nt.sql_string(nt.ROLLUP_COMMENT)}"
