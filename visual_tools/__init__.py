@@ -8,14 +8,16 @@ here may raise during setup.
 
 from __future__ import annotations
 
+import base64
 import logging
+from pathlib import Path
 from typing import Annotated, Any, Callable
 
 from fastmcp import Context
 from fastmcp.apps.config import AppConfig
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
-from mcp.types import TextContent, ToolAnnotations
+from mcp.types import Icon, TextContent, ToolAnnotations
 from prefab_ui.app import PrefabApp
 from pydantic import Field
 
@@ -54,7 +56,23 @@ SourceTable = Annotated[
 
 
 def setup_middleware(mcp) -> None:
+    set_icon(mcp)
     register_tools(mcp)
+
+
+ICON = Path(__file__).with_name("icon.png")
+
+
+def set_icon(mcp) -> None:
+    """Advertise icon.png in serverInfo.icons. Claude shows it in MCP App title bars and on
+    Artifacts tiles, and accepts it only as an inline PNG or JPEG data URI under about 10 KB.
+    mcp-clickhouse builds the server without icons and FastMCP has no setter, so this sets the
+    low-level server's field, which it reads when it first builds serverInfo."""
+    try:
+        data = base64.b64encode(ICON.read_bytes()).decode()
+        mcp._mcp_server.icons = [Icon(src=f"data:image/png;base64,{data}", mimeType="image/png", sizes=["96x96"])]
+    except Exception:
+        logger.warning("Server icon not set", exc_info=True)
 
 
 # Appended to the model's summary when the client renders the app: the model never sees the app,

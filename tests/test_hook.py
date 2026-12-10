@@ -32,6 +32,18 @@ async def test_unset_or_empty_variable_adds_nothing(monkeypatch, value):
     assert not VISUAL & await names_after_hook()
 
 
+async def test_hook_sets_server_icon(monkeypatch):
+    monkeypatch.setenv("MCP_MIDDLEWARE_MODULE", "visual_tools")
+    monkeypatch.setattr(visual_tools.runner, "default_client", fake_clickhouse())
+    mcp = FastMCP("hook")
+    upstream_hook(mcp)
+    async with Client(mcp) as client:
+        icons = client.server_info.icons
+    assert [i.mime_type for i in icons] == ["image/png"]
+    assert icons[0].src.startswith("data:image/png;base64,")
+    assert len(icons[0].src) < 10_000  # Claude's limit is about 10 KB
+
+
 async def test_hook_without_clickhouse_env_still_starts(monkeypatch, caplog):
     for name in ("CLICKHOUSE_HOST", "CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
