@@ -112,10 +112,25 @@ CREATE_ROLLUP = f"""CREATE TABLE IF NOT EXISTS {ROLLUP_TABLE} (
 PARTITION BY toYYYYMM(day)
 ORDER BY (day, hour, payment_type)"""
 
+# Trips with an impossible distance or fare: about 20,000 of the 340 million in 2009 to 2010, bad
+# meter or GPS readings that add hundreds of millions of miles between them and swamp every
+# average. The rollup leaves them out and nyc_taxi.trips keeps them; the dashboard applies the
+# same condition to the raw table, so both of its sources agree.
+def clean_trips(table: str = "") -> str:
+    """The condition, with its columns qualified by `table` when given."""
+    prefix = f"{table}." if table else ""
+    return f"{prefix}trip_distance BETWEEN 0 AND 100 AND {prefix}fare_amount BETWEEN 0 AND 500"
+
+
+CLEAN_TRIPS = clean_trips()
+
+# The WHERE qualifies its columns: unqualified, ClickHouse reads trip_distance and fare_amount as
+# the sum() aliases in the SELECT list and rejects an aggregate in WHERE (checked with chDB).
 ROLLUP_SELECT = f"""SELECT toDate(pickup_datetime) AS day, toHour(pickup_datetime) AS hour, payment_type,
     count() AS trips, sum(passenger_count) AS passenger_count, sum(trip_distance) AS trip_distance,
     sum(fare_amount) AS fare_amount, sum(tip_amount) AS tip_amount, sum(total_amount) AS total_amount
 FROM {DATABASE}.trips
+WHERE {clean_trips("trips")}
 GROUP BY day, hour, payment_type"""
 
 # Runs on every insert into trips, so it must exist before the first month is loaded.
@@ -123,6 +138,17 @@ CREATE_ROLLUP_VIEW = f"CREATE MATERIALIZED VIEW IF NOT EXISTS {DATABASE}.trips_h
 
 # For trips loaded before the view existed.
 BACKFILL_ROLLUP = f"INSERT INTO {ROLLUP_TABLE}\n{ROLLUP_SELECT}"
+
+# The trips the rollup should hold.
+CLEAN_COUNT = f"SELECT countIf({CLEAN_TRIPS}) FROM {DATABASE}.trips"
+
+# Run before the schema when NYC_TAXI_REBUILD_ROLLUP=1. CREATE ... IF NOT EXISTS never replaces a
+# view, so this is how a rollup built by an older loader picks up a new ROLLUP_SELECT: the schema
+# then creates the view again, and the backfill refills the empty rollup.
+REBUILD_ROLLUP = (
+    f"DROP VIEW IF EXISTS {DATABASE}.trips_hourly_mv",
+    f"TRUNCATE TABLE IF EXISTS {ROLLUP_TABLE}",
+)
 
 # mcp-clickhouse's list_tables returns table comments, so these steer the model to the rollup and
 # to sum(). Set on every run, so tables created by an older loader get them too.
@@ -134,6 +160,8 @@ ROLLUP_COMMENT = (
     f"Hourly rollup of {DATABASE}.trips by day, hour and payment_type, kept up to date by the "
     f"materialized view {DATABASE}.trips_hourly_mv. Rows with the same key may not be merged yet, so "
     "always aggregate with sum(), for example sum(trips); averages are sum(x) / sum(trips). "
+    f"It leaves out trips with an impossible distance or fare (it holds only {CLEAN_TRIPS}), "
+    "so its totals are slightly lower than counts of the raw table. "
     "Cash tips are not recorded, so compute tip rates as sum(tip_amount) / sum(fare_amount) "
     "for payment_type = 'credit'."
 )
@@ -231,7 +259,7 @@ def trips_in_month(month: str) -> str:
 
 def backfill_rollup(client: Any, log: Callable[[str], None] = print) -> None:
     """Fill the rollup from trips loaded before the materialized view existed."""
-    trips = _count(client, f"SELECT count() FROM {DATABASE}.trips")
+    trips = _count(client, CLEAN_COUNT)
     rolled = _count(client, f"SELECT sum(trips) FROM {ROLLUP_TABLE}")
     if trips and not rolled:
         log(f"Backfilling {ROLLUP_TABLE} from {trips:,} existing trips...")
@@ -239,12 +267,16 @@ def backfill_rollup(client: Any, log: Callable[[str], None] = print) -> None:
         log(f"Backfilled {ROLLUP_TABLE} from {trips:,} existing trips")
     elif trips != rolled:
         log(
-            f"Warning: {ROLLUP_TABLE} counts {rolled:,} trips but {DATABASE}.trips has {trips:,}. "
-            f"To rebuild it, run TRUNCATE TABLE {ROLLUP_TABLE} and then run the loader again."
+            f"Warning: {ROLLUP_TABLE} counts {rolled:,} trips but {DATABASE}.trips has {trips:,} that it should hold. "
+            "To rebuild it, run the loader again with NYC_TAXI_REBUILD_ROLLUP=1."
         )
 
 
-def load(client: Any, month_list: list[str], log: Callable[[str], None] = print) -> int:
+def load(client: Any, month_list: list[str], log: Callable[[str], None] = print, rebuild: bool = False) -> int:
+    if rebuild:
+        log(f"Rebuilding {ROLLUP_TABLE} and its materialized view")
+        for statement in REBUILD_ROLLUP:
+            client.command(statement)
     for statement in SCHEMA:
         client.command(statement)
     backfill_rollup(client, log)
@@ -265,6 +297,8 @@ def load(client: Any, month_list: list[str], log: Callable[[str], None] = print)
         rows = _count(client, count_sql(month))
         before = _count(client, f"SELECT count() FROM {DATABASE}.trips")
         rolled_before = _count(client, f"SELECT sum(trips) FROM {ROLLUP_TABLE}")
+        # Counted over the whole table, not the month: 2010-12 also holds 9 trips dated 2011-02.
+        clean_before = _count(client, CLEAN_COUNT)
         log(f"{month} loading {rows:,} rows...")
         client.command(insert_sql(month))
         added = _count(client, f"SELECT count() FROM {DATABASE}.trips") - before
@@ -274,9 +308,10 @@ def load(client: Any, month_list: list[str], log: Callable[[str], None] = print)
                 "The month is not recorded, so the next run clears and loads it again."
             )
         rolled_added = _count(client, f"SELECT sum(trips) FROM {ROLLUP_TABLE}") - rolled_before
-        if rolled_added != rows:
+        clean = _count(client, CLEAN_COUNT) - clean_before
+        if rolled_added != clean:
             raise RuntimeError(
-                f"{month}: expected {rows:,} new trips in {ROLLUP_TABLE} but found {rolled_added:,}. "
+                f"{month}: expected {clean:,} new trips in {ROLLUP_TABLE} but found {rolled_added:,}. "
                 "The month is not recorded, so the next run clears and loads it again."
             )
         # loaded_at is sent explicitly: replicated tables drop an inserted block identical to a recent
@@ -302,7 +337,7 @@ def main() -> int:
         print(e, file=sys.stderr)
         return 2
     try:
-        total = load(client, month_list)
+        total = load(client, month_list, rebuild=os.environ.get("NYC_TAXI_REBUILD_ROLLUP") == "1")
     finally:
         client.close()
     print(f"Done: {total:,} new rows in {DATABASE}.trips")

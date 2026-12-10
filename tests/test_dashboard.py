@@ -94,13 +94,44 @@ def test_dashboard_view_has_three_charts_headline_numbers_and_stats():
 def test_headline_numbers_are_formatted_and_bound():
     payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
     state = payload["state"]["d"]
-    assert (state["trips"], state["trips_per_day"], state["card_share"], state["card_tip"]) == (
+    assert (state["trips"], state["trips_per_day"], state["avg_fare"], state["avg_miles"]) == (
         "339.9M",
         "464,340",
-        "31.3%",
-        "18.7%",
+        "$9.95",
+        "2.7 mi",
     )
-    assert "{{ d.card_tip }}" in str(payload["view"])
+    assert "{{ d.avg_miles }}" in str(payload["view"])
+
+
+def test_clickhouse_statistics_come_after_every_chart():
+    view = str(d.dashboard_view(d.run_dashboard(fake_run)).to_json()["view"])
+    last_chart = max(view.rindex(f"{{{{ d.{key} }}}}") for key in ("by_hour", "by_weekday"))
+    assert view.index("{{ d.clickhouse }}") > last_chart
+    assert view.index("{{ d.query_time }}") > last_chart
+
+
+def ancestor_types(node, data: str, above: tuple[str, ...] = ()) -> tuple[str, ...] | None:
+    """The component types above the chart bound to `data`, outermost first."""
+    if isinstance(node, dict):
+        if node.get("data") == data:
+            return above
+        children = above + ((node["type"],) if isinstance(node.get("type"), str) else ())
+        nodes = node.values()
+    elif isinstance(node, list):
+        children, nodes = above, node
+    else:
+        return None
+    for child in nodes:
+        found = ancestor_types(child, data, children)
+        if found is not None:
+            return found
+    return None
+
+
+def test_time_of_day_chart_is_full_width():
+    view = d.dashboard_view(d.run_dashboard(fake_run)).to_json()["view"]
+    assert "Grid" not in ancestor_types(view, "{{ d.by_hour }}")
+    assert "Grid" in ancestor_types(view, "{{ d.by_weekday }}")
 
 
 def bound_rows(payload: dict, chart: dict) -> list[dict]:
@@ -113,7 +144,7 @@ def test_every_chart_axis_and_series_is_a_key_of_its_bound_data():
     payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
     found = charts(payload)
     assert len(found) == 3
-    assert sorted(chart["xAxis"] for chart in found) == ["month", "time", "weekday"]
+    assert sorted(chart["xAxis"] for chart in found) == ["time", "time", "weekday"]
     for chart in found:
         keys = set(bound_rows(payload, chart)[0])
         assert chart["xAxis"] in keys
@@ -122,27 +153,53 @@ def test_every_chart_axis_and_series_is_a_key_of_its_bound_data():
     assert [row["weekday"] for row in bound_rows(payload, weekday)] == ["Mon", "Fri"]
 
 
-def test_card_tip_rate_is_na_when_no_card_fares_match():
+def test_trip_length_chart_shares_the_hourly_rows_and_the_month_chart_is_gone():
+    payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
+    miles = next(c for c in charts(payload) if {s["dataKey"] for s in c["series"]} == {"weekday_miles", "weekend_miles"})
+    assert miles["data"] == "{{ d.by_hour }}"
+    assert "{{ d.by_month }}" not in str(payload["view"])
+    assert "by_month" not in payload["state"]["d"]
+
+
+def test_raw_queries_leave_out_the_trips_the_rollup_leaves_out():
+    from loader import nyc_taxi as nt
+
+    assert d.CLEAN_TRIPS == nt.CLEAN_TRIPS
+    for sql in d.queries(source="raw").values():
+        assert d.CLEAN_TRIPS in sql
+    for sql in d.queries(source="rollup").values():
+        assert d.CLEAN_TRIPS not in sql  # already left out when the rollup was built
+
+
+def test_hourly_query_averages_trip_length_for_weekdays_and_weekends():
+    sql = d.queries()["by_hour"]
+    assert "AS weekday_miles" in sql and "AS weekend_miles" in sql
+    assert "sumIf(trip_distance, toDayOfWeek(day) <= 5)" in sql
+
+
+def test_averages_are_na_when_no_trips_match():
     results = d.run_dashboard(fake_run)
-    results["total"] = outcome("total", [(232462439, 317572.0, 0.0, None)])
-    assert d.headline(results)["card_tip"] == "n/a"
-    assert d.headline(results)["card_share"] == "0.0%"
+    results["total"] = outcome("total", [(0, 0.0, None, None)])
+    assert d.headline(results)["avg_fare"] == "n/a"
+    assert d.headline(results)["avg_miles"] == "n/a"
 
 
 def test_dashboard_text():
     text = d.dashboard_text(d.run_dashboard(fake_run))
     assert text.startswith("NYC taxi trips, 2009-01 to 2010-12: 339,897,217 trips from nyc_taxi.trips_hourly (materialized view).")
-    assert "464,340 trips per day; 31.3% paid by card; card tip rate 18.7%" in text
+    assert "464,340 trips per day; average fare $9.95; average trip 2.7 mi." in text
     assert "Busiest time on weekdays: 7 PM (30,973 trips per day)." in text
     assert "Busiest time on weekends: 7 PM (25,562 trips per day)." in text
     assert "Busiest weekday: Fri (55,000,000 trips)." in text
+    assert "Longest average trips on weekdays: 1 AM (4.4 mi)." in text
+    assert "Longest average trips on weekends: 1 AM (4.3 mi)." in text
 
 
-def test_dashboard_text_renders_a_missing_tip_rate_as_na():
+def test_dashboard_text_renders_missing_averages_as_na():
     results = d.run_dashboard(fake_run)
-    results["total"] = outcome("total", [(232462439, 317572.0, 0.0, None)])
+    results["total"] = outcome("total", [(0, 0.0, None, None)])
     text = d.dashboard_text(results)
-    assert "card tip rate n/a" in text
+    assert "average fare n/a; average trip n/a" in text
     assert "None" not in text
 
 

@@ -44,6 +44,10 @@ ROLLUP = "nyc_taxi.trips_hourly"
 TABLE_EXISTS_SQL = "SELECT count() FROM system.tables WHERE database = 'nyc_taxi' AND name = 'trips_hourly'"
 
 RAW = "nyc_taxi.trips"
+# The rollup leaves out trips with an impossible distance or fare (see CLEAN_TRIPS in
+# loader/nyc_taxi.py, which a test keeps equal to this). Raw queries leave them out too, so both
+# sources report the same numbers.
+CLEAN_TRIPS = "trip_distance BETWEEN 0 AND 100 AND fare_amount BETWEEN 0 AND 500"
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,7 @@ class Source:
     trips_if: str  # number of trips meeting a condition, with {} for the condition
     described: str  # how the dashboard's summary names it
     heading: str  # column heading in the terminal's statistics table
+    clean: str = ""  # condition that leaves out the trips the rollup leaves out; empty for the rollup
 
 
 # The same questions, answered from the rollup or from the 340 million raw trips, so the
@@ -72,6 +77,7 @@ SOURCES = {
         RAW, "Raw trips", "toDate(pickup_datetime)", "toHour(pickup_datetime)", "count()", "countIf({})",
         f"{RAW} (raw table)",
         "Raw table",
+        CLEAN_TRIPS,
     ),
 }
 
@@ -100,6 +106,8 @@ MONTHS_SQL = f"SELECT DISTINCT formatDateTime(day, '%Y-%m') AS month FROM {ROLLU
 
 def _where(filters: Filters, source: Source) -> str:
     conditions = [f"toYear({source.day}) IN (2009, 2010)", *filters.conditions(source.day)]
+    if source.clean:
+        conditions.append(source.clean)
     return f" WHERE {' AND '.join(conditions)}" if conditions else ""
 
 
@@ -109,25 +117,32 @@ def _per_day(source: Source, weekday_test: str) -> str:
     return f"if({days} = 0, NULL, round({source.trips_if.format(test)} / {days}))"
 
 
+def _miles_per_trip(source: Source, weekday_test: str) -> str:
+    test = f"toDayOfWeek({source.day}) {weekday_test}"
+    trips = source.trips_if.format(test)
+    return f"if({trips} = 0, NULL, round(sumIf(trip_distance, {test}) / {trips}, 2))"
+
+
 def queries(filters: Filters = Filters(), source: str = "rollup") -> dict[str, str]:
     """The dashboard queries over `source`, restricted by `filters`."""
     s = SOURCES[source]
     where = _where(filters, s)
-    card = "payment_type = 'credit'"
     return {
-        # Headline numbers. Tips are recorded for card payments only, so the tip rate is the card
-        # tip rate; it is NULL when the filters leave no card fares.
+        # Headline numbers. The averages mean something under every filter, unlike card shares,
+        # and are NULL when the filters leave no trips. fare_amount and trip_distance are per trip
+        # in the raw table and summed per hour in the rollup, so sum() / trips works for both.
+        # by_month below gives the title its date range and the month dropdowns a fallback.
         "total": (
             f"SELECT {s.trips} AS total_trips, round({s.trips} / uniqExact({s.day})) AS trips_per_day, "
-            f"if({s.trips} = 0, NULL, round(100 * {s.trips_if.format(card)} / {s.trips}, 1)) AS card_share, "
-            f"if(sumIf(fare_amount, {card}) = 0, NULL, round(100 * sumIf(tip_amount, {card}) "
-            f"/ sumIf(fare_amount, {card}), 1)) AS card_tip_pct "
+            f"if({s.trips} = 0, NULL, round(sum(fare_amount) / {s.trips}, 2)) AS avg_fare, "
+            f"if({s.trips} = 0, NULL, round(sum(trip_distance) / {s.trips}, 2)) AS avg_miles "
             f"FROM {s.table}{where}"
         ),
-        # Average trips per day at each hour, separately for weekdays and weekends; NULL when the
-        # filters leave no days of that kind.
+        # Average trips per day and average miles per trip at each hour, separately for weekdays
+        # and weekends; NULL when the filters leave no days of that kind.
         "by_hour": (
-            f"SELECT {s.hour} AS hour, {_per_day(s, '<= 5')} AS weekdays, {_per_day(s, '>= 6')} AS weekends "
+            f"SELECT {s.hour} AS hour, {_per_day(s, '<= 5')} AS weekdays, {_per_day(s, '>= 6')} AS weekends, "
+            f"{_miles_per_trip(s, '<= 5')} AS weekday_miles, {_miles_per_trip(s, '>= 6')} AS weekend_miles "
             f"FROM {s.table}{where} GROUP BY hour ORDER BY hour"
         ),
         "by_month": (
@@ -213,8 +228,12 @@ def _trips(outcome: QueryOutcome) -> int:
     return int(outcome.rows[0]["total_trips"] or 0) if outcome.rows else 0
 
 
-def _percent(value: Any) -> str:
-    return "n/a" if value is None else f"{float(value):.1f}%"
+def _dollars(value: Any) -> str:
+    return "n/a" if value is None else f"${float(value):.2f}"
+
+
+def _miles(value: Any) -> str:
+    return "n/a" if value is None else f"{float(value):.1f} mi"
 
 
 def headline(results: dict[str, QueryOutcome]) -> dict[str, str]:
@@ -223,16 +242,16 @@ def headline(results: dict[str, QueryOutcome]) -> dict[str, str]:
     return {
         "trips": short_number(_trips(results["total"])),  # exact count is in the summary line
         "trips_per_day": format_count(int(row["trips_per_day"] or 0)),
-        "card_share": _percent(row["card_share"]),
-        "card_tip": _percent(row["card_tip_pct"]),
+        "avg_fare": _dollars(row["avg_fare"]),
+        "avg_miles": _miles(row["avg_miles"]),
     }
 
 
 HEADLINE_LABELS = {
     "trips": "Trips",
     "trips_per_day": "Trips per day",
-    "card_share": "Paid by card",
-    "card_tip": "Card tip rate",
+    "avg_fare": "Average fare",
+    "avg_miles": "Average trip",
 }
 
 
@@ -255,7 +274,6 @@ def dashboard_state(
         "data_read": format_bytes(stats.read_bytes),
         "query_time": format_seconds(stats.elapsed_ns),
         "by_hour": with_clock_times(results["by_hour"].rows),
-        "by_month": results["by_month"].rows,
         "by_weekday": with_weekday_names(results["by_weekday"].rows),
     }
 
@@ -315,29 +333,39 @@ def dashboard_view(
                 with Card():
                     with CardContent(css_class="p-4"):
                         Metric(label=label, value=f"{{{{ d.{key} }}}}")
+        # Full width: the weekday commute against weekend nightlife is the dashboard's main story.
+        Muted("Trips per day by time of day")
+        LineChart(
+            data="{{ d.by_hour }}",
+            series=[
+                ChartSeries(dataKey="weekdays", label="Weekdays"),
+                ChartSeries(dataKey="weekends", label="Weekends"),
+            ],
+            x_axis="time",
+            curve="smooth",
+            value_format="compact",
+        )
+        with Grid(columns=2):
+            with Column(gap=2):
+                Muted("Trips by weekday")
+                BarChart(data="{{ d.by_weekday }}", series=trips, x_axis="weekday", value_format="compact")
+            with Column(gap=2):
+                Muted("Average trip length by time of day (miles)")
+                LineChart(
+                    data="{{ d.by_hour }}",
+                    series=[
+                        ChartSeries(dataKey="weekday_miles", label="Weekdays"),
+                        ChartSeries(dataKey="weekend_miles", label="Weekends"),
+                    ],
+                    x_axis="time",
+                    curve="smooth",
+                )
+        # Last, as in the terminal layout: what ClickHouse did comes after what it found.
         Muted("{{ d.clickhouse }}")
         with Grid(columns=3):
             Metric(label="Rows read", value="{{ d.rows_read }}")
             Metric(label="Data read", value="{{ d.data_read }}")
             Metric(label="Query time", value="{{ d.query_time }}")
-        with Grid(columns=2):
-            with Column(gap=2):
-                Muted("Trips per day by time of day")
-                LineChart(
-                    data="{{ d.by_hour }}",
-                    series=[
-                        ChartSeries(dataKey="weekdays", label="Weekdays"),
-                        ChartSeries(dataKey="weekends", label="Weekends"),
-                    ],
-                    x_axis="time",
-                    curve="smooth",
-                    value_format="compact",
-                )
-            with Column(gap=2):
-                Muted("Trips by weekday")
-                BarChart(data="{{ d.by_weekday }}", series=trips, x_axis="weekday", value_format="compact")
-        Muted("Trips by month")
-        LineChart(data="{{ d.by_month }}", series=trips, x_axis="month", value_format="compact")
     state = {"d": dashboard_state(results, filters, source), "loading": False, **selected}
     return PrefabApp(title="NYC taxi dashboard", view=view, state=state)
 
@@ -350,8 +378,7 @@ def dashboard_text(results: dict[str, QueryOutcome], filters: Filters = Filters(
     ]
     h = headline(results)
     lines.append(
-        f"{h['trips_per_day']} trips per day; {h['card_share']} paid by card; card tip rate {h['card_tip']} "
-        f"(tips are recorded for card payments only)."
+        f"{h['trips_per_day']} trips per day; average fare {h['avg_fare']}; average trip {h['avg_miles']}."
     )
     for kind in ("weekdays", "weekends"):
         rows = [r for r in results["by_hour"].rows if r[kind] is not None]
@@ -364,6 +391,13 @@ def dashboard_text(results: dict[str, QueryOutcome], filters: Filters = Filters(
     if rows:
         busiest = max(rows, key=lambda r: r["trips"])
         lines.append(f"Busiest weekday: {busiest['weekday']} ({format_count(int(busiest['trips']))} trips).")
+    for kind, column in (("weekdays", "weekday_miles"), ("weekends", "weekend_miles")):
+        rows = [r for r in results["by_hour"].rows if r.get(column) is not None]
+        if rows:
+            longest = max(rows, key=lambda r: r[column])
+            lines.append(
+                f"Longest average trips on {kind}: {clock(int(longest['hour']))} ({float(longest[column]):.1f} mi)."
+            )
     return "\n".join(lines)
 
 
@@ -399,7 +433,7 @@ def dashboard_terminal(results: dict[str, QueryOutcome], filters: Filters = Filt
         f"# {title(results)}",
         f"{_summary(results, filters, source)}.",
         markdown_table(list(HEADLINE_LABELS.values()), [{HEADLINE_LABELS[k]: v for k, v in h.items()}]),
-        f"Tips are recorded for card payments only, so the tip rate is the card tip rate. {DATE_RANGE_NOTE}",
+        DATE_RANGE_NOTE,
         "## Trips per day by time of day",
         *hour_sections,
         "## Trips by month",

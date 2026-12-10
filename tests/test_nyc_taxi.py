@@ -141,6 +141,16 @@ def test_rollup_is_a_partitioned_summing_table_filled_by_a_view_on_trips():
     assert nt.PAYMENT_ENUM in nt.CREATE_TRIPS and nt.PAYMENT_ENUM in nt.CREATE_ROLLUP
 
 
+def test_rollup_leaves_out_trips_with_impossible_distances_or_fares():
+    assert nt.CLEAN_TRIPS == "trip_distance BETWEEN 0 AND 100 AND fare_amount BETWEEN 0 AND 500"
+    assert "WHERE trips.trip_distance BETWEEN 0 AND 100 AND trips.fare_amount BETWEEN 0 AND 500\nGROUP BY" in nt.ROLLUP_SELECT
+    assert nt.REBUILD_ROLLUP == (
+        "DROP VIEW IF EXISTS nyc_taxi.trips_hourly_mv",
+        "TRUNCATE TABLE IF EXISTS nyc_taxi.trips_hourly",
+    )
+    assert "trip_distance BETWEEN 0 AND 100" in nt.ROLLUP_COMMENT
+
+
 def test_schema_creates_the_database_first_and_the_view_after_its_tables():
     assert nt.SCHEMA[0] == nt.CREATE_DATABASE
     assert nt.SCHEMA.index(nt.CREATE_TRIPS) < nt.SCHEMA.index(nt.CREATE_ROLLUP) < nt.SCHEMA.index(nt.CREATE_ROLLUP_VIEW)

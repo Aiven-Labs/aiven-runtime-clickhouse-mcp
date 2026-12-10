@@ -109,7 +109,7 @@ async def test_taxi_dashboard_sends_text_only_clients_the_terminal_layout_and_no
     text = result.content[0].text
     assert text.startswith("# NYC taxi trips, 2009-01 to 2010-12")
     assert "## Trips per day by time of day" in text and "Weekends:" in text and "█" in text
-    assert "| Trips | Trips per day | Paid by card | Card tip rate |" in text
+    assert "| Trips | Trips per day | Average fare | Average trip |" in text
 
 
 async def test_visualize_query_sends_text_only_clients_bars_and_a_table():
@@ -181,7 +181,7 @@ async def test_dashboard_data_is_app_only_and_returns_the_app_state():
         result = await client.call_tool("dashboard_data", {"payment": "credit", "days": "weekends"})
     assert tool.meta["ui"]["visibility"] == ["app"]
     state = result.structured_content
-    assert {"title", "summary", "card_share", "card_tip", "rows_read", "by_hour", "by_month", "by_weekday"} <= set(state)
+    assert {"title", "summary", "avg_fare", "avg_miles", "rows_read", "by_hour", "by_weekday"} <= set(state)
     assert "(credit trips, weekends only)" in state["summary"]
 
 

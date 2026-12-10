@@ -10,10 +10,11 @@ class LoaderClient:
     """A stateful fake ClickHouse for the loader: one ordered event log, and counts that move."""
 
     def __init__(self, loaded=(), trips=0, rolled=0, leftover=0, file_rows=100, drop_inserts=False,
-                 drop_view_rows=False):
+                 drop_view_rows=False, bad=0, file_bad=0):
         self.loaded = list(loaded)
         self.trips, self.rolled, self.leftover = trips, rolled, leftover
         self.file_rows, self.drop_inserts, self.drop_view_rows = file_rows, drop_inserts, drop_view_rows
+        self.bad, self.file_bad = bad, file_bad  # trips outside CLEAN_TRIPS: in the table, in each file
         self.rolled_leftover = leftover
         self.events: list[tuple[str, str]] = []
         self.records: list[list] = []
@@ -27,6 +28,8 @@ class LoaderClient:
             return FakeResult(("c",), [(self.trips,)])
         if sql == "SELECT sum(trips) FROM nyc_taxi.trips_hourly":
             return FakeResult(("s",), [(self.rolled,)])
+        if sql == nt.CLEAN_COUNT:
+            return FakeResult(("c",), [(self.trips - self.bad,)])
         if sql.startswith("SELECT count() FROM nyc_taxi.trips WHERE toYYYYMM"):
             return FakeResult(("c",), [(self.leftover,)])
         if sql.startswith("SELECT count() FROM s3("):
@@ -43,8 +46,13 @@ class LoaderClient:
             self.rolled_leftover = 0
         if sql.startswith("INSERT INTO nyc_taxi.trips (") and not self.drop_inserts:
             self.trips += self.file_rows
+            self.bad += self.file_bad
             if not self.drop_view_rows:
-                self.rolled = (self.rolled or 0) + self.file_rows
+                self.rolled = (self.rolled or 0) + self.file_rows - self.file_bad
+        if sql.startswith("TRUNCATE TABLE IF EXISTS nyc_taxi.trips_hourly"):
+            self.rolled = 0
+        if sql == nt.BACKFILL_ROLLUP:
+            self.rolled = self.trips - self.bad
         return FakeResult(written_rows=self.file_rows + 7)  # includes rows the view wrote
 
     def insert(self, table, data, column_names=None, database=None):
@@ -113,6 +121,24 @@ def test_a_rollup_that_misses_the_insert_fails_loudly_and_is_not_recorded():
     assert client.records == []
 
 
+def test_trips_outside_the_clean_range_are_expected_to_be_missing_from_the_rollup():
+    client = LoaderClient(file_bad=3)
+    nt.load(client, ["2009-02"], log=lambda line: None)
+    assert client.rolled == 97
+    assert [r[:2] for r in client.records] == [["yellow_tripdata_2009-02.parquet", 100]]
+
+
+def test_rebuild_drops_the_view_and_empties_the_rollup_before_the_schema_then_backfills():
+    client = LoaderClient(loaded=["yellow_tripdata_2009-01.parquet"], trips=100, rolled=100, bad=3)
+    lines: list[str] = []
+    nt.load(client, ["2009-01"], log=lines.append, rebuild=True)
+    commands = [sql for kind, sql in client.events if kind == "command"]
+    assert commands[: len(nt.REBUILD_ROLLUP)] == list(nt.REBUILD_ROLLUP)
+    assert commands.index(nt.CREATE_ROLLUP_VIEW) < commands.index(nt.BACKFILL_ROLLUP)
+    assert client.rolled == 97
+    assert lines[0] == "Rebuilding nyc_taxi.trips_hourly and its materialized view"
+
+
 def test_trips_loaded_before_the_view_are_backfilled():
     client = LoaderClient(loaded=["yellow_tripdata_2009-01.parquet"], trips=14092413, rolled=None)
     lines: list[str] = []
@@ -140,9 +166,16 @@ def test_a_rollup_that_disagrees_with_trips_is_reported_with_a_remedy():
     nt.load(client, [], log=lines.append)
     assert nt.BACKFILL_ROLLUP not in [sql for _, sql in client.events]
     assert lines == [
-        "Warning: nyc_taxi.trips_hourly counts 40 trips but nyc_taxi.trips has 100. "
-        "To rebuild it, run TRUNCATE TABLE nyc_taxi.trips_hourly and then run the loader again."
+        "Warning: nyc_taxi.trips_hourly counts 40 trips but nyc_taxi.trips has 100 that it should hold. "
+        "To rebuild it, run the loader again with NYC_TAXI_REBUILD_ROLLUP=1."
     ]
+
+
+def test_a_rollup_built_before_the_clean_filter_is_reported():
+    client = LoaderClient(trips=100, rolled=100, bad=3)
+    lines: list[str] = []
+    nt.load(client, [], log=lines.append)
+    assert lines[0].startswith("Warning: nyc_taxi.trips_hourly counts 100 trips but nyc_taxi.trips has 97 ")
 
 
 def test_main_loads_the_default_months_and_closes_the_client(monkeypatch, capsys):
@@ -154,6 +187,15 @@ def test_main_loads_the_default_months_and_closes_the_client(monkeypatch, capsys
     out = capsys.readouterr().out
     assert out.count("skipped (already loaded)") == nt.DEFAULT_MONTHS
     assert out.rstrip().endswith("Done: 0 new rows in nyc_taxi.trips")
+
+
+def test_main_rebuilds_the_rollup_when_asked(monkeypatch):
+    client = LoaderClient(trips=100, rolled=100, bad=3)
+    monkeypatch.setattr("loader.connection.admin_client", lambda: client)
+    monkeypatch.setenv("NYC_TAXI_MONTHS", "1")
+    monkeypatch.setenv("NYC_TAXI_REBUILD_ROLLUP", "1")
+    assert nt.main() == 0
+    assert nt.REBUILD_ROLLUP[0] in [sql for _, sql in client.events]
 
 
 def test_main_closes_the_client_when_loading_fails(monkeypatch):
