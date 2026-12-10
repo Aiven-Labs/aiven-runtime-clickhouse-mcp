@@ -84,10 +84,10 @@ def test_title_follows_the_loaded_months():
     assert "NYC taxi trips, 2009-01 to 2009-12" in str(d.dashboard_view(results).to_json())
 
 
-def test_dashboard_view_has_three_charts_headline_numbers_and_stats():
+def test_dashboard_view_has_two_charts_headline_numbers_and_stats():
     types = node_types(d.dashboard_view(d.run_dashboard(fake_run)).to_json()["view"])
     assert types.count("BarChart") == 1
-    assert types.count("LineChart") == 2
+    assert types.count("LineChart") == 1
     assert types.count("Metric") == 4 + 3
 
 
@@ -128,10 +128,10 @@ def ancestor_types(node, data: str, above: tuple[str, ...] = ()) -> tuple[str, .
     return None
 
 
-def test_time_of_day_chart_is_full_width():
+def test_both_charts_are_full_width():
     view = d.dashboard_view(d.run_dashboard(fake_run)).to_json()["view"]
     assert "Grid" not in ancestor_types(view, "{{ d.by_hour }}")
-    assert "Grid" in ancestor_types(view, "{{ d.by_weekday }}")
+    assert "Grid" not in ancestor_types(view, "{{ d.by_weekday }}")
 
 
 def bound_rows(payload: dict, chart: dict) -> list[dict]:
@@ -143,8 +143,8 @@ def bound_rows(payload: dict, chart: dict) -> list[dict]:
 def test_every_chart_axis_and_series_is_a_key_of_its_bound_data():
     payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
     found = charts(payload)
-    assert len(found) == 3
-    assert sorted(chart["xAxis"] for chart in found) == ["time", "time", "weekday"]
+    assert len(found) == 2
+    assert sorted(chart["xAxis"] for chart in found) == ["time", "weekday"]
     for chart in found:
         keys = set(bound_rows(payload, chart)[0])
         assert chart["xAxis"] in keys
@@ -153,10 +153,8 @@ def test_every_chart_axis_and_series_is_a_key_of_its_bound_data():
     assert [row["weekday"] for row in bound_rows(payload, weekday)] == ["Mon", "Fri"]
 
 
-def test_trip_length_chart_shares_the_hourly_rows_and_the_month_chart_is_gone():
+def test_the_month_chart_is_gone():
     payload = d.dashboard_view(d.run_dashboard(fake_run)).to_json()
-    miles = next(c for c in charts(payload) if {s["dataKey"] for s in c["series"]} == {"weekday_miles", "weekend_miles"})
-    assert miles["data"] == "{{ d.by_hour }}"
     assert "{{ d.by_month }}" not in str(payload["view"])
     assert "by_month" not in payload["state"]["d"]
 
@@ -169,12 +167,6 @@ def test_raw_queries_leave_out_the_trips_the_rollup_leaves_out():
         assert d.CLEAN_TRIPS in sql
     for sql in d.queries(source="rollup").values():
         assert d.CLEAN_TRIPS not in sql  # already left out when the rollup was built
-
-
-def test_hourly_query_averages_trip_length_for_weekdays_and_weekends():
-    sql = d.queries()["by_hour"]
-    assert "AS weekday_miles" in sql and "AS weekend_miles" in sql
-    assert "sumIf(trip_distance, toDayOfWeek(day) <= 5)" in sql
 
 
 def test_averages_are_na_when_no_trips_match():
@@ -191,8 +183,7 @@ def test_dashboard_text():
     assert "Busiest time on weekdays: 7 PM (30,973 trips per day)." in text
     assert "Busiest time on weekends: 7 PM (25,562 trips per day)." in text
     assert "Busiest weekday: Fri (55,000,000 trips)." in text
-    assert "Longest average trips on weekdays: 1 AM (4.4 mi)." in text
-    assert "Longest average trips on weekends: 1 AM (4.3 mi)." in text
+    assert "Longest" not in text
 
 
 def test_dashboard_text_renders_missing_averages_as_na():

@@ -10,10 +10,7 @@ DEFAULT_SUMMARY = {"read_rows": "339897217", "read_bytes": "1359588868", "elapse
 # Canned rows for each dashboard query, keyed like visual_tools.dashboard.QUERIES.
 DASHBOARD_ROWS: dict[str, tuple[tuple[str, ...], list[tuple]]] = {
     "total": (("total_trips", "trips_per_day", "avg_fare", "avg_miles"), [(339897217, 464340.0, 9.95, 2.71)]),
-    "by_hour": (
-        ("hour", "weekdays", "weekends", "weekday_miles", "weekend_miles"),
-        [(1, 9045.0, 25275.0, 4.36, 4.28), (19, 30973.0, 25562.0, 2.43, 2.56)],
-    ),
+    "by_hour": (("hour", "weekdays", "weekends"), [(1, 9045.0, 25275.0), (19, 30973.0, 25562.0)]),
     "by_month": (("month", "trips"), [("2009-01", 14092413), ("2010-12", 13819322)]),
     "by_weekday": (("weekday", "trips"), [(1, 42911295), (5, 55000000)]),
 }

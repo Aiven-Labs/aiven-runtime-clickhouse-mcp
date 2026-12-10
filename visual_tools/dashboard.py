@@ -117,12 +117,6 @@ def _per_day(source: Source, weekday_test: str) -> str:
     return f"if({days} = 0, NULL, round({source.trips_if.format(test)} / {days}))"
 
 
-def _miles_per_trip(source: Source, weekday_test: str) -> str:
-    test = f"toDayOfWeek({source.day}) {weekday_test}"
-    trips = source.trips_if.format(test)
-    return f"if({trips} = 0, NULL, round(sumIf(trip_distance, {test}) / {trips}, 2))"
-
-
 def queries(filters: Filters = Filters(), source: str = "rollup") -> dict[str, str]:
     """The dashboard queries over `source`, restricted by `filters`."""
     s = SOURCES[source]
@@ -138,11 +132,10 @@ def queries(filters: Filters = Filters(), source: str = "rollup") -> dict[str, s
             f"if({s.trips} = 0, NULL, round(sum(trip_distance) / {s.trips}, 2)) AS avg_miles "
             f"FROM {s.table}{where}"
         ),
-        # Average trips per day and average miles per trip at each hour, separately for weekdays
-        # and weekends; NULL when the filters leave no days of that kind.
+        # Average trips per day at each hour, separately for weekdays and weekends; NULL when the
+        # filters leave no days of that kind.
         "by_hour": (
-            f"SELECT {s.hour} AS hour, {_per_day(s, '<= 5')} AS weekdays, {_per_day(s, '>= 6')} AS weekends, "
-            f"{_miles_per_trip(s, '<= 5')} AS weekday_miles, {_miles_per_trip(s, '>= 6')} AS weekend_miles "
+            f"SELECT {s.hour} AS hour, {_per_day(s, '<= 5')} AS weekdays, {_per_day(s, '>= 6')} AS weekends "
             f"FROM {s.table}{where} GROUP BY hour ORDER BY hour"
         ),
         "by_month": (
@@ -345,21 +338,8 @@ def dashboard_view(
             curve="smooth",
             value_format="compact",
         )
-        with Grid(columns=2):
-            with Column(gap=2):
-                Muted("Trips by weekday")
-                BarChart(data="{{ d.by_weekday }}", series=trips, x_axis="weekday", value_format="compact")
-            with Column(gap=2):
-                Muted("Average trip length by time of day (miles)")
-                LineChart(
-                    data="{{ d.by_hour }}",
-                    series=[
-                        ChartSeries(dataKey="weekday_miles", label="Weekdays"),
-                        ChartSeries(dataKey="weekend_miles", label="Weekends"),
-                    ],
-                    x_axis="time",
-                    curve="smooth",
-                )
+        Muted("Trips by weekday")
+        BarChart(data="{{ d.by_weekday }}", series=trips, x_axis="weekday", value_format="compact")
         # Last, as in the terminal layout: what ClickHouse did comes after what it found.
         Muted("{{ d.clickhouse }}")
         with Grid(columns=3):
@@ -391,13 +371,6 @@ def dashboard_text(results: dict[str, QueryOutcome], filters: Filters = Filters(
     if rows:
         busiest = max(rows, key=lambda r: r["trips"])
         lines.append(f"Busiest weekday: {busiest['weekday']} ({format_count(int(busiest['trips']))} trips).")
-    for kind, column in (("weekdays", "weekday_miles"), ("weekends", "weekend_miles")):
-        rows = [r for r in results["by_hour"].rows if r.get(column) is not None]
-        if rows:
-            longest = max(rows, key=lambda r: r[column])
-            lines.append(
-                f"Longest average trips on {kind}: {clock(int(longest['hour']))} ({float(longest[column]):.1f} mi)."
-            )
     return "\n".join(lines)
 
 
